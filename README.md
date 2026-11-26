@@ -32,6 +32,28 @@ node pruebas/e2e.cjs
 Levanta los emuladores de Firebase y recorre el flujo completo con un barbero y tres clientes en navegadores separados
 (usa `firebase-tools` y Playwright instalados en `D:\CUADERNO_JUAN\pruebas`). Las capturas quedan en `pruebas/capturas/`.
 
+## Versión 2 (26 nov)
+
+**Publicar en este orden** (si se invierte, el QR igual funciona, pero no recuerda el celular del cliente):
+
+1. Firebase → Firestore → *Reglas* → pegar el `firestore.rules` nuevo → *Publicar*.
+2. Subir los cambios a GitHub y esperar ~1 minuto a que GitHub Pages actualice.
+3. En el iPhone: cerrar la app por completo (deslizar hacia arriba) y abrirla de nuevo.
+   En *Mis números*, abajo, debe decir **v2 · 26 nov**. Si no, cerrarla y abrirla otra vez.
+
+Novedades:
+
+- **QR sin duplicados**: el celular del cliente queda recordado. Si el nombre que escribe se parece a alguien
+  pero no es seguro, en *Hoy* aparece "¿Quién llegó?" y el barbero elige. Lo que escribió queda como alias.
+- **Juntar fichas** (al final de la ficha) para arreglar duplicados que ya existan.
+- **Fotos**: tocar la foto grande → cambiarla. Mantener presionada una miniatura (o "Ordenar o borrar") →
+  arrastrar para ordenar, X para borrar (con *Deshacer*), tocar para cambiarla o dejarla de principal.
+  La primera foto es la principal. Al agregar se puede elegir cámara o galería.
+- **Ficha**: Instagram, WhatsApp, correo (opcional), cumpleaños, quién lo trajo y notas. Botones para abrir su
+  Instagram y WhatsApp. El aviso de "No vino" abre su Instagram si está guardado.
+- **Clientes**: deslizar ← para borrar u ocultar, → para favorito. Filtros (favoritos, deben, con hora, nuevos,
+  frecuentes, +30 días sin venir, ocultos), orden y búsqueda por nombre, teléfono, Instagram o corte.
+
 ## Lo que esta versión de prueba NO hace todavía
 
 - El bot de Instagram no está conectado: las horas se agregan con el botón +, y el aviso de "No vino" se copia para pegarlo a mano.

@@ -1,8 +1,8 @@
 // Bvndito Cutsss · app del barbero (semana de prueba).
 // Todo se dibuja como texto HTML desde el estado E y se vuelve a dibujar cuando cambian los datos.
 import { firebaseConfig } from './config.js';
-import { iniciar, entrar, db, doc, collection, onSnapshot, setDoc, query, where, getDocs, writeBatch, arrayUnion } from './db.js';
-import { hoyISO, hhmm, sumarDias, lunesDe, deISO, fechaCorta, fechaLarga, normal, tel8, capitalizar, primerNombre, esc, pesos, idAzar, leerLocal, guardarLocal, comprimir, EMU, CONFIG_EMU } from './comun.js';
+import { iniciar, entrar, db, doc, collection, onSnapshot, setDoc, deleteDoc, query, where, getDocs, writeBatch, arrayUnion } from './db.js';
+import { hoyISO, hhmm, sumarDias, lunesDe, deISO, fechaCorta, fechaLarga, normal, tel8, capitalizar, primerNombre, esc, pesos, idAzar, leerLocal, guardarLocal, comprimir, igLimpio, numWhatsApp, parecido, EMU, CONFIG_EMU } from './comun.js';
 
 /* ---------- Negocio ---------- */
 const SERV = { basico: { n: 'Básico', p: 10000 }, completo: { n: 'Completo', p: 15000 } };
@@ -12,6 +12,11 @@ const MULTA = 4000;
 const RESERVA_MIN = 60;
 const MIN_VALIDO = 5;
 const codigoOk = (c) => typeof c === 'string' && /^[A-Za-z0-9]{24,64}$/.test(c);
+const VERSION_APP = 'v2 · 26 nov';
+const PARTES = ['Lados', 'Arriba', 'Nuca', 'Barba', 'Cejas', 'Diseño', 'Máquina'];
+const FILTROS = [['todos', 'Todos'], ['fav', '★ Favoritos'], ['debe', 'Deben'], ['hora', 'Con hora'], ['nuevos', 'Nuevos'],
+  ['frec', 'Frecuentes'], ['perdidos', '+30 días sin venir'], ['ocultos', 'Ocultos']];
+const ORDENES = [['az', 'A–Z'], ['ult', 'Última visita'], ['vis', 'Más cortes']];
 
 /* ---------- Estado ---------- */
 const E = {
@@ -19,6 +24,8 @@ const E = {
   clientes: {}, citas: [], visitas: [], llegadas: [], cargado: {}, procesados: new Set(), fotos: {},
   dia: hoyISO(), screen: 'hoy', from: 'hoy', ficha: null, sheet: null, viewer: null, qr: false,
   q: '', per: 'semana', editNota: false, cmp: {}, avisarIG: true, cobro: null, nv: null, citaSel: null, form: {}, quitar: false, toast: null,
+  filtro: 'todos', orden: 'az', swAbierto: null, editFotos: false, fotoSel: null, borrarK: null, confirmar: false, fus: null,
+  gesto: false, tragar: false, deshacer: null, focoTras: null,
 };
 const root = document.getElementById('app');
 const META = { includeMetadataChanges: true };
@@ -35,6 +42,15 @@ function cambiar(col, id, datos) {
   return setDoc(ref(col, id), datos, { merge: true }).catch(fallo);
 }
 const cli = (id) => E.clientes[id] || { id, n: 'Cliente', corte: [], vis: 0 };
+const arr = (x) => (Array.isArray(x) ? x : []);
+const sinVacios = (o) => { Object.keys(o).forEach((k) => { if (o[k] === undefined) delete o[k]; }); return o; };
+// Junta muchas escrituras en lotes de Firestore (máximo 500 por lote).
+function lotes() {
+  let b = writeBatch(db), n = 0; const listos = [];
+  const add = (op, ...args) => { b[op](...args); if (++n >= 450) { listos.push(b.commit()); b = writeBatch(db); n = 0; } };
+  add.fin = () => { if (n) listos.push(b.commit()); return Promise.all(listos); };
+  return add;
+}
 const porHora = (a, b) => (a.h || '').localeCompare(b.h || '');
 const citasDe = (iso) => E.citas.filter((c) => c.fecha === iso).sort(porHora);
 const enCurso = () => E.citas.find((c) => c.est === 'encurso');
@@ -56,11 +72,32 @@ function caja(lista) {
 }
 const buscarCliente = (nombre, tel) => {
   const t = tel8(tel), n = normal(nombre), lista = Object.values(E.clientes);
-  return (t.length === 8 && lista.find((c) => tel8(c.tel) === t)) || lista.find((c) => normal(c.n) === n) || null;
+  return (t.length === 8 && lista.find((c) => tel8(c.tel) === t))
+    || lista.find((c) => normal(c.n) === n) || lista.find((c) => arr(c.alias).includes(n)) || null;
 };
+// ¿Quién es el que avisó desde el QR? Devuelve el cliente si es seguro; si hay duda, los candidatos.
+// Seguro: mismo celular, mismo teléfono, nombre idéntico (a la ficha o a un alias) a uno solo,
+// o nombre parecido a uno solo de los que tienen hora hoy. Nunca se adivina entre varios.
+function identificar(x, pendientes) {
+  const lista = Object.values(E.clientes), t = tel8(x.tel);
+  if (x.dev) { const c = lista.find((y) => arr(y.devs).includes(x.dev)); if (c) return { c, dudas: [] }; }
+  if (t.length === 8) { const c = lista.find((y) => tel8(y.tel) === t); if (c) return { c, dudas: [] }; }
+  const otroTel = (c) => t.length === 8 && tel8(c.tel).length === 8;
+  const pts = lista.map((c) => ({ c, p: parecido(x.nombre, [c.n, ...arr(c.alias)]) })).filter((o) => o.p >= 50).sort((a, b) => b.p - a.p);
+  const exactos = pts.filter((o) => o.p === 100);
+  if (exactos.length === 1 && !otroTel(exactos[0].c)) return { c: exactos[0].c, dudas: [] };
+  const conHora = pts.filter((o) => o.p >= 80 && pendientes.some((y) => y.cl === o.c.id));
+  if (conHora.length === 1 && !otroTel(conHora[0].c)) return { c: conHora[0].c, dudas: [] };
+  return { c: null, dudas: pts.slice(0, 3).map((o) => o.c.id) };
+}
+const fotosDe = (k) => (Array.isArray(E.fotos[k]) ? E.fotos[k] : []);
+const ordenFoto = (f) => (typeof f.orden === 'number' ? f.orden : -(f.creado || 0));
 
 let toastT;
-function avisa(a, b, mal) { E.toast = [a, b, !!mal]; clearTimeout(toastT); toastT = setTimeout(() => { E.toast = null; render(); }, 3200); render(); }
+function avisa(a, b, mal, deshacer) {
+  E.toast = [a, b, !!mal]; E.deshacer = deshacer || null; clearTimeout(toastT);
+  toastT = setTimeout(() => { E.toast = null; E.deshacer = null; render(); }, deshacer ? 5500 : 3200); render();
+}
 
 /* ---------- Íconos ---------- */
 const S = (p) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`;
@@ -79,6 +116,12 @@ const ic = {
   moneda: S('<circle cx="12" cy="12" r="8.5"/><path d="M14.5 9.2c-.4-.9-1.4-1.4-2.5-1.4-1.5 0-2.5.8-2.5 1.9 0 2.6 5 1.4 5 4.1 0 1.1-1 1.9-2.5 1.9-1.2 0-2.2-.5-2.6-1.5M12 6.5v1.3M12 16.2v1.3"/>'),
   tijera: S('<circle cx="6" cy="7" r="2.6"/><circle cx="6" cy="17" r="2.6"/><path d="M8.2 8.4L20 17.5M8.2 15.6L20 6.5"/>'),
   ig: S('<rect x="3.5" y="3.5" width="17" height="17" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.2" cy="6.8" r=".8" fill="currentColor"/>'),
+  wa: S('<path d="M4 20l1.3-3.9A8 8 0 1 1 8 18.8z"/><path d="M9.2 9.3c.3 2.3 2.2 4.3 4.6 4.8l1-1.1 1.7.8-.3 1.3c-3.6.4-7.2-3.1-7.1-6.9l1.3-.3.8 1.7z"/>'),
+  mail: S('<rect x="3.5" y="5.5" width="17" height="13" rx="2.5"/><path d="M4 7l8 6 8-6"/>'),
+  tel: S('<path d="M6.5 3.5h3l1.5 4-2 1.5a11 11 0 0 0 6 6l1.5-2 4 1.5v3a2 2 0 0 1-2 2A16 16 0 0 1 4.5 5.5a2 2 0 0 1 2-2z"/>'),
+  estrella: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3.2l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 17l-5.4 2.9 1.1-6.1-4.5-4.2 6.1-.8z"/></svg>',
+  estrella0: S('<path d="M12 3.2l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 17l-5.4 2.9 1.1-6.1-4.5-4.2 6.1-.8z"/>'),
+  orden: S('<path d="M7 4v16M4 17l3 3 3-3M17 20V4M14 7l3-3 3 3"/>'),
 };
 const mono = '<span class="mono"><img src="iconos/icon-192.png" alt="Bvndito Cutsss"></span>';
 
@@ -128,7 +171,7 @@ function vistaHoy() {
   }
   const cur = actual();
   if (!lista.length) return html + `<div class="vacio-box"><b>Todavía no hay nadie hoy</b>Cuando un cliente escanee tu QR aparece aquí solo. Las horas agendadas se agregan con +.</div>`;
-  html += tarjeta(cur);
+  html += dudasHoy() + tarjeta(cur);
   const prox = lista.filter((c) => c !== cur && (c.est === 'pendiente' || c.est === 'llego'));
   if (prox.length) {
     let rows = '', hPrev = cur ? parseInt(cur.h, 10) : null;
@@ -161,13 +204,24 @@ function tarjeta(cur) {
   }
   const cap = cur.est === 'llego' ? `<span class="cap gold">Llegó ${cur.llego}${cur.sinHora ? ' · sin hora' : ` · su hora ${cur.h}`}</span>` : `<span class="cap">Su hora ${cur.h} · aún no llega</span>`;
   const chips = [`<span class="chip">${s.n} · ${pesos(s.p)}</span>`, c.vis ? `<span class="chip">${c.vis + 1}ª visita</span>` : `<span class="chip gold">Primera vez</span>`,
-    cur.sinHora && cur.conHora ? '<span class="chip gold">Dice que tenía hora</span>' : '', c.debe ? `<span class="chip red">Debe ${pesos(c.debe)}</span>` : ''].join('');
+    cur.sinHora && cur.conHora ? '<span class="chip gold">Dice que tenía hora</span>' : '', c.prov ? '<span class="chip gold">Sin confirmar</span>' : '', c.debe ? `<span class="chip red">Debe ${pesos(c.debe)}</span>` : ''].join('');
   return `<div class="metal ${cur.est === 'llego' ? 'hi' : ''} next">
     <div class="head">${cap}<button class="chev" data-a="compactar" data-id="${cur.id}" aria-label="Achicar tarjeta">${ic.up}</button></div>
     <div class="who">${thumb(cur.cl)}<div><button class="nm" data-a="ficha" data-k="${cur.cl}" style="text-align:left">${esc(c.n)}</button><div class="chips">${chips}</div></div></div>
     ${spec(c)}
     <button class="btn" data-a="empezar" data-id="${cur.id}">Empezar corte</button>
     <button class="link" data-a="novino" data-id="${cur.id}">No vino</button></div>`;
+}
+
+// Llegadas por QR que no calzaron seguro con nadie: el barbero decide quién es.
+function dudasHoy() {
+  return citasDe(hoyISO()).filter((c) => cli(c.cl).prov && c.est !== 'novino').map((cita) => {
+    const p = cli(cita.cl), cands = arr(cita.dudas).filter((k) => E.clientes[k] && k !== cita.cl);
+    return `<div class="duda"><span class="cap gold">¿Quién llegó${cita.llego ? ' a las ' + cita.llego : ''}?</span>
+      <div class="txt">Escribió <b>«${esc(p.n)}»</b>${cands.length ? ' y se parece a:' : '. No se parece a ninguno de tus clientes.'}</div>
+      <div class="tog">${cands.map((k) => `<button class="on" data-a="duda-si" data-id="${cita.id}" data-k="${k}">Es ${esc(cli(k).n)}</button>`).join('')}
+        <button data-a="duda-nuevo" data-k="${cita.cl}">Es nuevo</button><button data-a="duda-otro" data-k="${cita.cl}">Es otro…</button></div></div>`;
+  }).join('');
 }
 
 /* ---------- Modo foco ---------- */
@@ -190,41 +244,134 @@ function vistaFoco() {
 }
 
 /* ---------- Clientes y ficha ---------- */
+function pasaFiltro(c, f) {
+  if (f === 'ocultos') return !!c.oculto;
+  if (c.oculto) return false;
+  if (f === 'fav') return !!c.fav;
+  if (f === 'debe') return (c.debe || 0) > 0;
+  if (f === 'hora') { const hoy = hoyISO(); return E.citas.some((y) => y.cl === c.id && y.est === 'pendiente' && y.fecha >= hoy); }
+  if (f === 'nuevos') return (c.vis || 0) <= 1;
+  if (f === 'frec') return (c.vis || 0) >= 5;
+  if (f === 'perdidos') return !!c.ult && c.ult < sumarDias(hoyISO(), -30);
+  return true;
+}
+// Busca en nombre, alias, Instagram, correo, notas, su corte y teléfono.
+function coincide(c, q) {
+  if (!q) return true;
+  const texto = [c.n, ...arr(c.alias), c.ig, c.email, c.notas, ...arr(c.corte).map((x) => `${x.k} ${x.v}`)].map(normal).join(' | ');
+  if (texto.includes(q.replace(/^@/, ''))) return true;
+  const d = q.replace(/\D/g, '');
+  return d.length >= 3 && String(c.tel || '').replace(/\D/g, '').includes(d);
+}
 function vistaClientes() {
+  const lista = Object.values(E.clientes);
+  const cuantos = (f) => lista.filter((c) => pasaFiltro(c, f)).length;
+  const chips = FILTROS.map(([k, t]) => {
+    const n = k === 'todos' ? 0 : cuantos(k);
+    if (!n && k !== E.filtro && k !== 'todos' && k !== 'fav') return '';
+    return `<button class="${E.filtro === k ? 'on' : ''}" data-a="filtro" data-v="${k}">${t}${n ? ` <small>${n}</small>` : ''}</button>`;
+  }).join('');
+  const pista = lista.length && !leerLocal('bv_pista_sw') ? `<div class="aviso"><div><b>Desliza un cliente:</b> hacia la izquierda para borrarlo u ocultarlo, hacia la derecha para marcarlo como favorito ★.</div><div class="rowbtns"><span></span><button data-a="pista-ok">Entendido</button></div></div>` : '';
   return `<div class="rowbtns"><div class="ttl">Clientes</div><button class="mini-link" data-a="nuevo-cliente">+ Nuevo</button></div>
-    <label class="search">${ic.lupa}<input data-in="buscar" placeholder="Buscar por nombre" value="${esc(E.q)}" aria-label="Buscar cliente" autocomplete="off"></label>
+    <label class="search">${ic.lupa}<input data-in="buscar" placeholder="Nombre, teléfono, IG o corte" value="${esc(E.q)}" aria-label="Buscar cliente" autocomplete="off" autocapitalize="off" autocorrect="off"></label>
+    <div class="filtros">${chips}</div>${pista}
     <div data-lista>${listaClientes()}</div>`;
 }
 function listaClientes() {
-  const q = normal(E.q);
-  const ks = Object.values(E.clientes).filter((c) => normal(c.n).includes(q)).sort((a, b) => a.n.localeCompare(b.n));
-  if (!ks.length) return `<p class="centro">${Object.keys(E.clientes).length ? 'Nadie con ese nombre.' : 'Aún no hay clientes. Aparecen solos cuando escanean el QR o cuando agregas una hora.'}</p>`;
-  return ks.map((c) => `<button class="cli" data-a="ficha" data-k="${c.id}">${c.thumb ? `<span class="thumb"><img src="${c.thumb}" alt=""></span>` : '<span class="thumb none">—</span>'}
-    <span><b>${esc(c.n)}</b><span class="sub">${c.vis ? `${c.vis} visita${c.vis === 1 ? '' : 's'} · última ${fechaCorta(c.ult)}` : 'Primera vez'}${c.debe ? ' · debe ' + pesos(c.debe) : ''}</span></span><span class="ch">›</span></button>`).join('');
+  const q = normal(E.q), todos = Object.values(E.clientes);
+  const ks = todos.filter((c) => pasaFiltro(c, E.filtro) && coincide(c, q));
+  const az = (a, b) => a.n.localeCompare(b.n);
+  const cmp = { az, ult: (a, b) => (b.ult || '').localeCompare(a.ult || '') || az(a, b), vis: (a, b) => (b.vis || 0) - (a.vis || 0) || az(a, b) }[E.orden] || az;
+  ks.sort((a, b) => (E.filtro === 'todos' ? (b.fav ? 1 : 0) - (a.fav ? 1 : 0) : 0) || cmp(a, b));
+  const ord = ORDENES.find((o) => o[0] === E.orden) || ORDENES[0];
+  const cab = `<div class="rowbtns cuenta"><span class="sub">${ks.length} cliente${ks.length === 1 ? '' : 's'}</span><button class="mini-link orden" data-a="orden">${ic.orden}${ord[1]}</button></div>`;
+  if (!ks.length) {
+    const msg = !todos.length ? 'Aún no hay clientes. Aparecen solos cuando escanean el QR o cuando agregas una hora.' : q ? 'Nadie con esa búsqueda.' : 'Nadie en este filtro.';
+    return `${todos.length ? cab : ''}<p class="centro">${msg}</p>`;
+  }
+  return cab + ks.map(filaCliente).join('');
+}
+function filaCliente(c) {
+  const sub = c.prov ? 'Sin confirmar · llegó por QR'
+    : (c.vis ? `${c.vis} visita${c.vis === 1 ? '' : 's'} · última ${fechaCorta(c.ult)}` : 'Primera vez') + (c.debe ? ' · debe ' + pesos(c.debe) : '');
+  return `<div class="swi ${E.swAbierto === c.id ? 'abierto' : ''}" data-sw="${c.id}">
+    <div class="swi-bg"><span class="swi-fav">${c.fav ? ic.estrella0 : ic.estrella}${c.fav ? 'Quitar' : 'Favorito'}</span><button class="swi-x" data-a="borrar-cli" data-k="${c.id}" aria-label="Borrar u ocultar a ${esc(c.n)}">✕</button></div>
+    <button class="cli" data-a="ficha" data-k="${c.id}">${c.thumb ? `<span class="thumb"><img src="${c.thumb}" alt="" draggable="false"></span>` : '<span class="thumb none">—</span>'}
+      <span class="nomb"><b>${c.fav ? `<i class="star">${ic.estrella}</i>` : ''}${esc(c.n)}</b><span class="sub">${sub}</span></span><span class="ch">›</span></button></div>`;
+}
+function contacto(c) {
+  const w = numWhatsApp(c.tel), out = [];
+  if (c.ig) out.push(`<a class="cpill" href="https://instagram.com/${encodeURIComponent(c.ig)}" target="_blank" rel="noopener">${ic.ig}@${esc(c.ig)}</a>`);
+  if (w) out.push(`<a class="cpill" href="https://wa.me/${w}" target="_blank" rel="noopener">${ic.wa}WhatsApp</a>`);
+  if (c.tel) out.push(`<a class="cpill" href="tel:${esc(String(c.tel).replace(/[^\d+]/g, ''))}">${ic.tel}Llamar</a>`);
+  if (c.email) out.push(`<a class="cpill" href="mailto:${esc(c.email)}">${ic.mail}Correo</a>`);
+  return out.length ? `<div class="cpills">${out.join('')}</div>` : '';
+}
+function cumple(iso) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso || '')) return null;
+  const hoy = deISO(hoyISO()), [, m, d] = iso.split('-').map(Number);
+  const prox = new Date(hoy.getFullYear(), m - 1, d); if (prox < hoy) prox.setFullYear(prox.getFullYear() + 1);
+  const dias = Math.round((prox - hoy) / 864e5), f = fechaCorta(hoyISO(prox));
+  return { pronto: dias <= 7, t: dias === 0 ? `¡Hoy! (${f})` : dias <= 7 ? `En ${dias} día${dias === 1 ? '' : 's'} (${f})` : f };
+}
+function info(c) {
+  const r = [], cu = cumple(c.cumple);
+  if (cu) r.push(`<div class="r"><span>Cumple</span><b class="${cu.pronto ? 'oro' : ''}">${cu.t}</b></div>`);
+  if (c.refe) r.push(`<div class="r"><span>Lo trajo</span><b>${esc(c.refe)}</b></div>`);
+  if (c.notas) r.push(`<div class="r"><span>Notas</span><b class="pre">${esc(c.notas)}</b></div>`);
+  return r.length ? `<div class="spec">${r.join('')}</div>` : '';
+}
+const campo = (t, k, v, extra = '') => `<label class="campo"><span>${t}</span><input class="inp" data-in="${k}" value="${esc(v || '')}" ${extra}></label>`;
+function editorFicha() {
+  const f = E.form, usadas = f.corte.map((x) => normal(x.k));
+  return `<div class="edit">
+    ${campo('Nombre', 'f-n', f.n, 'autocapitalize="words" autocomplete="off"')}
+    ${campo('Teléfono', 'f-tel', f.tel, 'inputmode="tel" autocomplete="off"')}
+    <label class="campo"><span>Instagram</span><span class="arroba"><b>@</b><input class="inp" data-in="f-ig" value="${esc(f.ig)}" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" placeholder="usuario"></span></label>
+    <span class="cap">Su corte</span>
+    ${f.corte.map((x, i) => `<div class="cr"><input class="inp crk" data-in="f-k" data-i="${i}" value="${esc(x.k)}" placeholder="Parte" aria-label="Parte"><input class="inp" data-in="f-v" data-i="${i}" value="${esc(x.v)}" placeholder="Ej: fade medio" aria-label="Cómo"><button class="crx" data-a="f-quitar" data-i="${i}" aria-label="Quitar">✕</button></div>`).join('')}
+    <div class="tog">${PARTES.filter((p) => !usadas.includes(normal(p))).map((p) => `<button data-a="f-parte" data-v="${p}">+ ${p}</button>`).join('')}<button data-a="f-parte" data-v="">+ Otra</button></div>
+    <button class="mini-link" style="text-align:left" data-a="f-mas">${f.mas ? '− Menos datos' : '+ Más datos: correo, cumpleaños, quién lo trajo, notas'}</button>
+    ${f.mas ? `${campo('Correo (opcional)', 'f-email', f.email, 'type="email" inputmode="email" autocapitalize="off" autocomplete="off"')}
+      ${campo('Cumpleaños', 'f-cumple', f.cumple, 'type="date"')}
+      ${campo('Quién lo trajo', 'f-refe', f.refe, 'autocapitalize="words" placeholder="Ej: lo recomendó Diego"')}
+      <label class="campo"><span>Notas</span><textarea class="inp" data-in="f-notas" rows="3" placeholder="Ej: piel sensible, no le gusta la navaja">${esc(f.notas)}</textarea></label>` : ''}
+    <div class="rowbtns"><button class="link" style="width:auto" data-a="cancelar-nota">Cancelar</button><button class="mini-link" data-a="guardar-nota">Guardar</button></div></div>`;
 }
 function vistaFicha() {
   const k = E.ficha, c = E.clientes[k];
   if (!c) { E.screen = E.from; return vista(); }
-  const fs = Array.isArray(E.fotos[k]) ? E.fotos[k] : [];
-  const f0 = fs[0];
+  const fs = fotosDe(k), f0 = fs[0], img = f0 ? f0.data : c.thumb;
   const mins = E.visitas.filter((v) => v.cl === k && v.min >= MIN_VALIDO).map((v) => v.min);
-  const hero = (f0 || c.thumb) ? `<button class="hero" data-a="ver" data-k="${k}"><img src="${f0 ? f0.data : c.thumb}" alt="Último corte de ${esc(c.n)}"><div class="over"><div class="nm">${esc(c.n)}</div><div class="sub">Último corte · ${fechaCorta(f0 ? f0.fecha : c.ult)}</div></div></button>`
-    : `<div class="hero none"><div><div class="nm" style="color:var(--ink)">${esc(c.n)}</div>Aún no hay fotos. Sácale una al cobrar su corte.</div></div>`;
-  const thumbs = fs.slice(1).map((x, i) => `<button class="thumb" data-a="ver" data-k="${k}" data-i="${i + 1}"><img src="${x.data}" alt=""><span class="lbl">${fechaCorta(x.fecha)}</span></button>`).join('');
-  const f = E.form;
-  const editor = !E.editNota ? '' : `<div class="edit">
-      <div class="r"><input value="Nombre" disabled aria-hidden="true" tabindex="-1"><input data-in="f-n" value="${esc(f.n)}" aria-label="Nombre"></div>
-      <div class="r"><input value="Teléfono" disabled aria-hidden="true" tabindex="-1"><input data-in="f-tel" value="${esc(f.tel)}" inputmode="tel" aria-label="Teléfono"></div>
-      ${f.corte.map((x, i) => `<div class="r"><input data-in="f-k" data-i="${i}" value="${esc(x.k)}" placeholder="Ej: Lados" aria-label="Parte"><input data-in="f-v" data-i="${i}" value="${esc(x.v)}" placeholder="Ej: Fade medio" aria-label="Cómo"></div>`).join('')}
-      <div class="rowbtns"><button class="link" style="width:auto" data-a="cancelar-nota">Cancelar</button><button class="mini-link" data-a="guardar-nota">Guardar</button></div></div>`;
-  return `<div class="rowbtns"><button class="back" data-a="back">‹ ${E.from === 'clientes' ? 'Clientes' : 'Volver'}</button><span class="sub">${esc(c.tel || '')}</span></div>
-    ${hero}
-    <div class="fld"><div class="rowbtns"><span class="cap gold">Su corte</span>${E.editNota ? '' : `<button class="mini-link" data-a="editar">Editar</button>`}</div>${E.editNota ? editor : spec(c)}</div>
-    <div class="thumbs">${thumbs}<label class="addfoto" aria-label="Agregar foto"><input type="file" accept="image/*" capture="environment" class="vis-hidden" data-file="ficha">+</label></div>
+  const cuando = c.ult ? `Último corte · ${fechaCorta(c.ult)}` : f0 ? `Foto del ${fechaCorta(f0.fecha)}` : '';
+  const hero = img ? `<button class="hero" data-a="portada" aria-label="Cambiar foto principal"><img src="${img}" alt="Foto principal de ${esc(c.n)}" draggable="false"><span class="hero-cam">${ic.cam}Cambiar foto</span><div class="over"><div class="nm">${esc(c.n)}</div><div class="sub">${cuando}</div></div></button>`
+    : `<button class="hero none" data-a="portada"><div><div class="nm" style="color:var(--ink)">${esc(c.n)}</div><span class="addtxt">${ic.cam}Agregar foto</span><div>o sácale una al cobrar su corte.</div></div></button>`;
+  let fotos;
+  if (E.editFotos) {
+    fotos = `<div class="fld"><div class="rowbtns"><span class="cap">Arrastra para ordenar</span><button class="mini-link" data-a="editar-fotos">Listo</button></div>
+      <div class="fgrid">${fs.map((f, i) => `<div class="ft" data-ft="${f.id}"><img src="${f.data}" alt="" draggable="false"><span class="lbl ${i === 0 ? 'oro' : ''}">${i === 0 ? 'Principal' : fechaCorta(f.fecha)}</span><button class="fx" data-a="foto-borrar" data-k="${k}" data-id="${f.id}" aria-label="Borrar foto">✕</button></div>`).join('')}
+        <button class="addfoto" data-a="foto-agregar" aria-label="Agregar foto">+</button></div>
+      <p class="sub centro">Toca una foto para cambiarla o dejarla como principal. La primera es la principal.</p></div>`;
+  } else {
+    const resto = fs.slice(1).map((x, i) => `<button class="thumb" data-a="ver" data-k="${k}" data-i="${i + 1}" data-ft="${x.id}"><img src="${x.data}" alt="" draggable="false"><span class="lbl">${fechaCorta(x.fecha)}</span></button>`).join('');
+    fotos = `<div class="fld">${fs.length ? `<div class="rowbtns"><span class="cap">Fotos · ${fs.length}</span><button class="mini-link" data-a="editar-fotos">Ordenar o borrar</button></div>` : ''}
+      <div class="thumbs">${resto}<button class="addfoto" data-a="foto-agregar" aria-label="Agregar foto">+</button></div></div>`;
+  }
+  const prov = c.prov ? `<div class="duda"><span class="cap gold">Llegó por QR · sin confirmar</span><div class="txt">¿Es alguien que ya tienes anotado con otro nombre?</div>
+      <div class="tog"><button class="on" data-a="duda-otro" data-k="${k}">Buscar quién es</button><button data-a="duda-nuevo" data-k="${k}">Es nuevo</button></div></div>` : '';
+  const oculto = c.oculto ? `<div class="aviso"><div><b>Cliente oculto:</b> no aparece en la lista. Vuelve solo si regresa o le agendas una hora.</div><div class="rowbtns"><span></span><button data-a="mostrar" data-k="${k}">Mostrar de nuevo</button></div></div>` : '';
+  return `<div class="rowbtns"><button class="back" data-a="back">‹ ${E.from === 'clientes' ? 'Clientes' : 'Volver'}</button>
+      <button class="favbtn ${c.fav ? 'on' : ''}" data-a="fav" data-k="${k}" aria-label="${c.fav ? 'Quitar de favoritos' : 'Marcar como favorito'}">${c.fav ? ic.estrella : ic.estrella0}</button></div>
+    ${prov}${oculto}${hero}${E.editNota ? '' : contacto(c)}
+    <div class="fld"><div class="rowbtns"><span class="cap gold">${E.editNota ? 'Editar ficha' : 'Su corte'}</span>${E.editNota ? '' : `<button class="mini-link" data-a="editar">Editar</button>`}</div>${E.editNota ? editorFicha() : spec(c)}</div>
+    ${E.editNota ? '' : info(c)}
+    ${fotos}
     <div class="stats"><div class="stat"><b>${c.vis || 0}</b><span>visitas</span></div><div class="stat"><b>${mins.length ? prom(mins) + "'" : '—'}</b><span>min promedio</span></div>
       <div class="stat"><b>${c.debe ? pesos(c.debe) : '$0'}</b><span>debe</span></div></div>
     ${c.debe ? `<button class="link" data-a="perdonar">Ya pagó lo que debía: dejar en $0</button>` : ''}
-    <button class="btn dark" data-a="nueva" data-k="${k}">Agendar una hora</button>`;
+    <button class="btn dark" data-a="nueva" data-k="${k}">Agendar una hora</button>
+    <div class="pie"><button class="link" data-a="fusionar">Es la misma persona que otro cliente: juntar fichas</button>
+      <button class="link red" data-a="borrar-cli" data-k="${k}">Borrar u ocultar cliente</button></div>`;
 }
 
 /* ---------- Mis números ---------- */
@@ -295,7 +442,7 @@ function hoja() {
     body = `<div class="sh-head"><h3>¿${esc(primerNombre(c.n))} no vino?</h3><button class="x" data-a="cerrar" aria-label="Cerrar">✕</button></div>
       <p class="sub" style="margin:0;font-size:14.5px">Se marca en rojo en la barra del día y se le anotan ${pesos(MULTA)} para su próximo corte.</p>
       <button class="sw-row" data-a="ig" role="switch" aria-checked="${E.avisarIG}"><b>${ic.ig}Avisarle por Instagram</b><span class="sw ${E.avisarIG ? 'on' : ''}"></span></button>
-      ${E.avisarIG ? `<div class="dm"><div class="bub">${esc(mensajeNoVino(c, cita))}</div><small>En esta prueba el mensaje se copia y tú lo pegas en su chat de Instagram.</small></div>` : ''}
+      ${E.avisarIG ? `<div class="dm"><div class="bub">${esc(mensajeNoVino(c, cita))}</div><small>${c.ig ? `El mensaje se copia y se abre el perfil de @${esc(c.ig)}: toca "Mensaje" y pégalo.` : 'El mensaje se copia y tú lo pegas en su chat de Instagram. Si guardas su Instagram en la ficha, se abre solo.'}</small></div>` : ''}
       <button class="btn red" data-a="confirmar-nv">Sí, no vino</button><button class="link" data-a="cerrar">Cancelar</button>`;
   }
   if (E.sheet === 'nueva') {
@@ -336,7 +483,59 @@ function hoja() {
       ${abierta && esHoy ? `<button class="link" data-a="novino" data-id="${cita.id}">No vino</button>` : ''}
       ${cita.est !== 'encurso' && cita.est !== 'listo' ? `<button class="link red" data-a="quitar">${E.quitar ? 'Toca otra vez para quitarla' : 'Quitar de la agenda'}</button>` : ''}`;
   }
+  if (E.sheet === 'portada') {
+    const k = E.ficha, c = cli(k), fs = fotosDe(k);
+    body = `<div class="sh-head"><h3>Foto principal</h3><button class="x" data-a="cerrar" aria-label="Cerrar">✕</button></div>
+      ${fs.length > 1 ? `<div class="fld"><span class="cap">Elegir otra de sus fotos</span><div class="fgrid">${fs.map((f, i) => `<button class="ft ${i === 0 ? 'sel' : ''}" data-a="foto-principal" data-k="${k}" data-id="${f.id}"><img src="${f.data}" alt="" draggable="false"><span class="lbl ${i === 0 ? 'oro' : ''}">${i === 0 ? 'Actual' : fechaCorta(f.fecha)}</span></button>`).join('')}</div></div>` : ''}
+      <button class="btn" data-a="foto-agregar">${ic.cam} Sacar o subir una foto nueva</button>
+      ${fs.length ? `<button class="btn dark" data-a="ver" data-k="${k}" data-i="0">Ver en grande</button>` : ''}
+      <p class="sub centro">La foto nueva queda como principal de ${esc(primerNombre(c.n))}.</p>`;
+  }
+  if (E.sheet === 'foto') {
+    const k = E.ficha, fs = fotosDe(k), i = fs.findIndex((f) => f.id === E.fotoSel), f = fs[i];
+    if (!f) { E.sheet = null; return ''; }
+    body = `<div class="sh-head"><div><h3>Foto del ${fechaCorta(f.fecha)}</h3><div class="sub">${i === 0 ? 'Es la principal' : `Posición ${i + 1} de ${fs.length}`}</div></div><button class="x" data-a="cerrar" aria-label="Cerrar">✕</button></div>
+      <div class="hoja-foto"><img src="${f.data}" alt="" draggable="false"></div>
+      ${i > 0 ? `<button class="btn" data-a="foto-principal" data-k="${k}" data-id="${f.id}">Dejar como principal</button>` : ''}
+      <button class="btn dark" data-a="foto-reemplazar" data-k="${k}" data-id="${f.id}">Cambiar por otra foto</button>
+      <button class="btn dark" data-a="ver" data-k="${k}" data-i="${i}">Ver en grande</button>
+      <button class="link red" data-a="foto-borrar" data-k="${k}" data-id="${f.id}">Borrar foto</button>`;
+  }
+  if (E.sheet === 'borrar') {
+    const k = E.borrarK, c = E.clientes[k]; if (!c) { E.sheet = null; return ''; }
+    const nc = E.citas.filter((y) => y.cl === k && y.est === 'pendiente' && y.fecha >= hoyISO()).length;
+    body = `<div class="sh-head"><h3>¿Qué hacemos con ${esc(primerNombre(c.n))}?</h3><button class="x" data-a="cerrar" aria-label="Cerrar">✕</button></div>
+      ${c.oculto ? `<button class="opcion" data-a="mostrar" data-k="${k}"><b>Mostrar de nuevo</b><span>Vuelve a aparecer en la lista de clientes.</span></button>`
+        : `<button class="opcion" data-a="ocultar" data-k="${k}"><b>Ocultar</b><span>Sale de la lista. Sus cortes siguen contando en Mis números y vuelve solo si regresa.${nc ? ` Su hora agendada se mantiene.` : ''}</span></button>`}
+      <button class="opcion red ${E.confirmar ? 'armado' : ''}" data-a="borrar-todo" data-k="${k}"><b>${E.confirmar ? 'Toca otra vez para borrar todo' : 'Borrar todo'}</b>
+        <span>Se borran su ficha, fotos, horas${nc ? ` (tiene ${nc} agendada${nc === 1 ? '' : 's'})` : ''} y cortes. Mis números baja. No se puede deshacer.</span></button>
+      <button class="link" data-a="cerrar">Cancelar</button>`;
+  }
+  if (E.sheet === 'fusion') {
+    const F = E.fus, de = cli(F.de);
+    if (!E.clientes[F.de]) { E.sheet = null; return ''; }
+    if (F.a && E.clientes[F.a]) {
+      const a = cli(F.a), nom = F.nombre || a.n;
+      body = `<div class="sh-head"><h3>Juntar en una sola ficha</h3><button class="x" data-a="cerrar" aria-label="Cerrar">✕</button></div>
+        <p class="sub" style="margin:0;font-size:14.5px">Se juntan horas, cortes, fotos, deuda y datos de contacto de <b>${esc(de.n)}</b> y <b>${esc(a.n)}</b>. Queda una sola ficha.</p>
+        <div class="fld"><span class="cap">Nombre que queda</span><div class="segc" style="grid-template-columns:1fr 1fr">${[a.n, de.n].map((n) => `<button class="${n === nom ? 'on' : ''}" data-a="fus-nombre" data-v="${esc(n)}">${esc(n)}</button>`).join('')}</div></div>
+        <button class="btn" data-a="fus-ok">Juntar fichas</button><button class="link" data-a="fus-volver">Elegir otro cliente</button>`;
+    } else {
+      body = `<div class="sh-head"><div><h3>${F.modo === 'duda' ? `¿Quién es «${esc(de.n)}»?` : `Juntar a ${esc(primerNombre(de.n))} con…`}</h3>
+          <div class="sub">${F.modo === 'duda' ? 'Toca a la persona que ya tienes anotada.' : 'Elige la otra ficha de la misma persona.'}</div></div><button class="x" data-a="cerrar" aria-label="Cerrar">✕</button></div>
+        <label class="search">${ic.lupa}<input data-in="fus-q" placeholder="Buscar" value="${esc(F.q)}" autocomplete="off" autocapitalize="off" autocorrect="off" aria-label="Buscar cliente"></label>
+        <div class="fus-lista" data-fus>${listaFusion()}</div>`;
+    }
+  }
   return `<div class="dim" data-a="cerrar-fondo"><div class="sheet" role="dialog" aria-modal="true"><span class="handle"></span>${body}</div></div>`;
+}
+function listaFusion() {
+  const F = E.fus, q = normal(F.q), de = cli(F.de);
+  const ks = Object.values(E.clientes).filter((c) => c.id !== F.de && coincide(c, q))
+    .map((c) => ({ c, p: parecido(de.n, [c.n, ...arr(c.alias)]) })).sort((a, b) => b.p - a.p || a.c.n.localeCompare(b.c.n)).slice(0, 40);
+  if (!ks.length) return '<p class="centro">Nadie con ese nombre.</p>';
+  return ks.map(({ c }) => `<button class="cli" data-a="fus-elegir" data-k="${c.id}">${c.thumb ? `<span class="thumb"><img src="${c.thumb}" alt=""></span>` : '<span class="thumb none">—</span>'}
+    <span class="nomb"><b>${esc(c.n)}</b><span class="sub">${c.vis ? `${c.vis} visita${c.vis === 1 ? '' : 's'}` : 'Primera vez'}${c.tel ? ' · ' + esc(c.tel) : ''}${c.oculto ? ' · oculto' : ''}</span></span><span class="ch">›</span></button>`).join('');
 }
 const mensajeNoVino = (c, cita) => `Hola ${primerNombre(c.n)}, no alcanzaste a llegar a tu hora de hoy a las ${cita.h}. Como dice nuestra política, se suman ${pesos(MULTA)} a tu próximo corte. Cuando quieras, agenda de nuevo por aquí.`;
 function sugerencias() {
@@ -353,7 +552,9 @@ function visor() {
   const img = f ? `<img src="${f.data}" alt="Corte del ${fechaCorta(f.fecha)}">` : c.thumb ? `<img src="${c.thumb}" alt="">` : 'Cargando fotos…';
   return `<div class="viewer" role="dialog"><div class="sh-head"><div><div class="nm" style="font-size:20px">${esc(c.n)}</div><div class="sub">${f ? 'Corte del ' + fechaCorta(f.fecha) : ''}</div></div><button class="x" data-a="cerrar-visor" aria-label="Cerrar">✕</button></div>
     <div class="big">${img}</div>
-    ${fs.length > 1 ? `<div class="strip">${fs.map((x, j) => `<button class="${j === i ? 'on' : ''}" data-a="vi" data-i="${j}"><img src="${x.data}" alt="${fechaCorta(x.fecha)}"></button>`).join('')}</div>` : ''}
+    ${fs.length > 1 ? `<div class="strip">${fs.map((x, j) => `<button class="${j === i ? 'on' : ''}" data-a="vi" data-i="${j}"><img src="${x.data}" alt="${fechaCorta(x.fecha)}" draggable="false"></button>`).join('')}</div>` : ''}
+    ${f ? `<div class="vacc">${i > 0 ? `<button data-a="foto-principal" data-k="${k}" data-id="${f.id}">${ic.estrella0}Principal</button>` : `<span class="es-ppal">${ic.estrella}Principal</span>`}
+      <button data-a="foto-reemplazar" data-k="${k}" data-id="${f.id}">${ic.cam}Cambiar</button><button class="red" data-a="foto-borrar" data-k="${k}" data-id="${f.id}">✕ Borrar</button></div>` : ''}
     ${(c.corte || []).length ? spec(c) : ''}</div>`;
 }
 
@@ -388,8 +589,9 @@ function vista() {
   const tab = E.screen === 'ficha' ? (E.from === 'foco' ? 'hoy' : E.from) : E.screen;
   const nav = E.screen === 'foco' ? '' : `<nav class="nav">${[['hoy', 'Hoy', ic.hoy], ['clientes', 'Clientes', ic.cli], ['numeros', 'Mis números', ic.num]].map(([k, n, i]) => `<button class="${tab === k ? 'on' : ''}" data-a="tab" data-v="${k}">${i}${n}</button>`).join('')}</nav>`;
   const fab = E.screen === 'hoy' ? `<button class="fab" data-a="nueva" aria-label="Agregar hora">${ic.mas}</button>` : '';
-  const toast = E.toast ? `<div class="toast" role="status"><span class="ok ${E.toast[2] ? 'mal' : ''}">${E.toast[2] ? '!' : '✓'}</span><div>${esc(E.toast[0])}<span>${esc(E.toast[1])}</span></div></div>` : '';
-  return `<div class="scr">${html}</div>${fab}${nav}${hoja()}${visor()}${pantallaQR()}${toast}`;
+  const toast = E.toast ? `<div class="toast ${E.deshacer ? 'con-accion' : ''}" role="status"><span class="ok ${E.toast[2] ? 'mal' : ''}">${E.toast[2] ? '!' : '✓'}</span><div>${esc(E.toast[0])}<span>${esc(E.toast[1])}</span></div>${E.deshacer ? '<button class="undo" data-a="deshacer">Deshacer</button>' : ''}</div>` : '';
+  const ver = E.screen === 'numeros' ? `<p class="ver">Bvndito Cutsss · ${VERSION_APP}</p>` : '';
+  return `<div class="scr">${html}${ver}</div>${fab}${nav}${hoja()}${visor()}${pantallaQR()}${toast}`;
 }
 
 /* ---------- Dibujar ---------- */
@@ -397,6 +599,8 @@ let ultimaPantalla = '', ultimaHoja = '', pendiente = false;
 function render() {
   const a = document.activeElement;
   if (a && root.contains(a) && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA') && a.type !== 'file' && !E.forzar) { pendiente = true; return; }
+  // Mientras el dedo arrastra una foto o desliza un cliente no se redibuja (cortaría el gesto).
+  if (E.gesto) { pendiente = true; return; }
   E.forzar = false; pendiente = false;
   const scr = root.querySelector('.scr'), y = scr ? scr.scrollTop : 0;
   const sh = root.querySelector('.sheet'), sy = sh ? sh.scrollTop : 0;
@@ -405,10 +609,11 @@ function render() {
   if (clave === ultimaPantalla) { const s2 = root.querySelector('.scr'); if (s2) s2.scrollTop = y; }
   if (E.sheet && E.sheet === ultimaHoja) { const h2 = root.querySelector('.sheet'); if (h2) h2.scrollTop = sy; }
   ultimaPantalla = clave; ultimaHoja = E.sheet;
+  if (E.focoTras) { const el = root.querySelector(E.focoTras); E.focoTras = null; if (el) el.focus(); }
 }
 let cuadro = 0;
 const pedirRender = () => { if (!cuadro) cuadro = requestAnimationFrame(() => { cuadro = 0; render(); }); };
-root.addEventListener('focusout', () => setTimeout(() => { const a = document.activeElement; if (pendiente && !(a && root.contains(a) && a.tagName === 'INPUT')) render(); }, 450));
+root.addEventListener('focusout', () => setTimeout(() => { const a = document.activeElement; if (pendiente && !(a && root.contains(a) && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA'))) render(); }, 450));
 
 /* ---------- Acciones ---------- */
 const horaSugerida = () => { const d = new Date(); d.setMinutes(0); d.setHours(d.getHours() + 1); return hhmm(d); };
@@ -416,7 +621,7 @@ const horaSugerida = () => { const d = new Date(); d.setMinutes(0); d.setHours(d
 function act(a, d) {
   const cur = enCurso();
   switch (a) {
-    case 'tab': E.screen = d.v; E.editNota = false; if (d.v === 'hoy') E.dia = hoyISO(); break;
+    case 'tab': E.screen = d.v; E.editNota = false; E.editFotos = false; E.swAbierto = null; if (d.v === 'hoy') E.dia = hoyISO(); break;
     case 'dia': E.dia = d.v === '0' ? hoyISO() : sumarDias(E.dia, +d.v); break;
     case 'inst-ok': guardarLocal('bv_inst', '1'); break;
     case 'compactar': { const c = E.citas.find((x) => x.id === d.id); if (c) E.cmp[c.id] = !(E.cmp[c.id] ?? (c.est !== 'llego')); break; }
@@ -445,6 +650,7 @@ function act(a, d) {
       const c = cli(cita.cl);
       let copiado = false;
       if (E.avisarIG && navigator.clipboard) { navigator.clipboard.writeText(mensajeNoVino(c, cita)).catch(() => {}); copiado = true; }
+      if (E.avisarIG && c.ig) window.open(`https://instagram.com/${encodeURIComponent(c.ig)}`, '_blank', 'noopener');
       const b = writeBatch(db);
       b.set(ref('citas', cita.id), { est: 'novino' }, { merge: true });
       b.set(ref('clientes', cita.cl), { debe: (c.debe || 0) + MULTA }, { merge: true });
@@ -455,18 +661,70 @@ function act(a, d) {
     case 'qr': E.qr = true; break;
     case 'cerrar-qr': E.qr = false; break;
     case 'cerrar': E.sheet = null; E.quitar = false; break;
-    case 'ver': E.viewer = { k: d.k, i: +(d.i || 0) }; cargarFotos(d.k); break;
+    case 'ver': E.viewer = { k: d.k, i: +(d.i || 0) }; E.sheet = null; cargarFotos(d.k); break;
     case 'vi': E.viewer.i = +d.i; break;
     case 'cerrar-visor': E.viewer = null; break;
-    case 'ficha': if (E.screen !== 'ficha') E.from = E.screen; E.ficha = d.k; E.screen = 'ficha'; E.editNota = false; E.sheet = null; cargarFotos(d.k); break;
-    case 'back': E.screen = E.from; break;
-    case 'editar': { const c = cli(E.ficha); E.form = { n: c.n, tel: c.tel || '', corte: [...(c.corte || []).map((x) => ({ k: x.k, v: x.v })), { k: '', v: '' }] }; E.editNota = true; break; }
+    case 'ficha': if (E.screen !== 'ficha') E.from = E.screen; E.ficha = d.k; E.screen = 'ficha'; E.editNota = false; E.editFotos = false; E.sheet = null; E.viewer = null; E.swAbierto = null; cargarFotos(d.k); break;
+    case 'back': E.screen = E.from; E.editFotos = false; break;
+    case 'editar': {
+      const c = cli(E.ficha), corte = arr(c.corte).map((x) => ({ k: x.k, v: x.v }));
+      E.form = { n: c.n, tel: c.tel || '', ig: c.ig || '', email: c.email || '', cumple: c.cumple || '', refe: c.refe || '', notas: c.notas || '',
+        corte: corte.length ? corte : [{ k: '', v: '' }] };
+      E.form.mas = !!(c.email || c.cumple || c.refe || c.notas);
+      E.editNota = true; E.editFotos = false; break; }
     case 'cancelar-nota': E.editNota = false; break;
+    case 'f-parte': { const f = E.form, i = f.corte.length; const vacia = f.corte.findIndex((x) => !x.k && !x.v);
+      if (vacia >= 0) { f.corte[vacia].k = d.v; E.focoTras = `[data-in="${d.v ? 'f-v' : 'f-k'}"][data-i="${vacia}"]`; }
+      else { f.corte.push({ k: d.v, v: '' }); E.focoTras = `[data-in="${d.v ? 'f-v' : 'f-k'}"][data-i="${i}"]`; }
+      break; }
+    case 'f-quitar': E.form.corte.splice(+d.i, 1); if (!E.form.corte.length) E.form.corte.push({ k: '', v: '' }); break;
+    case 'f-mas': E.form.mas = !E.form.mas; break;
     case 'guardar-nota': {
-      const f = E.form, n = capitalizar(f.n);
+      const f = E.form, n = capitalizar(f.n), c = cli(E.ficha);
       if (!n) { avisa('Falta el nombre', 'Escribe el nombre del cliente', true); return; }
-      cambiar('clientes', E.ficha, { n, tel: f.tel.trim(), corte: f.corte.map((x) => ({ k: capitalizar(x.k), v: x.v.trim() })).filter((x) => x.k && x.v) });
+      const email = (f.email || '').trim();
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { avisa('Ese correo no se ve bien', 'Revísalo o déjalo vacío', true); return; }
+      const datos = { n, tel: f.tel.trim(), ig: igLimpio(f.ig), email, cumple: f.cumple || '', refe: capitalizar(f.refe || ''), notas: (f.notas || '').trim(),
+        corte: f.corte.map((x) => ({ k: capitalizar(x.k), v: x.v.trim() })).filter((x) => x.k && x.v) };
+      // Si le cambia el nombre, el anterior queda como alias: así el QR lo sigue reconociendo.
+      if (normal(c.n) !== normal(n)) datos.alias = [...new Set([...arr(c.alias), normal(c.n)])].filter((x) => x && x !== normal(n));
+      cambiar('clientes', E.ficha, datos);
       E.editNota = false; avisa('Ficha guardada', n); return; }
+    case 'fav': {
+      const c = E.clientes[d.k]; if (!c) break;
+      cambiar('clientes', d.k, { fav: !c.fav }); E.swAbierto = null;
+      avisa(c.fav ? `★ ${primerNombre(c.n)} es favorito` : `${primerNombre(c.n)} ya no es favorito`, c.fav ? 'Aparece arriba en Clientes' : ''); return; }
+    case 'filtro': E.filtro = d.v; E.swAbierto = null; break;
+    case 'orden': { const i = ORDENES.findIndex((o) => o[0] === E.orden); E.orden = ORDENES[(i + 1) % ORDENES.length][0]; break; }
+    case 'pista-ok': guardarLocal('bv_pista_sw', '1'); break;
+    case 'borrar-cli': E.borrarK = d.k; E.confirmar = false; E.sheet = 'borrar'; E.swAbierto = null; break;
+    case 'ocultar': {
+      const k = d.k, c = cli(k); cambiar('clientes', k, { oculto: true }); E.sheet = null;
+      if (E.screen === 'ficha' && E.ficha === k) E.screen = 'clientes';
+      avisa(`${primerNombre(c.n)} quedó oculto`, 'Está en el filtro "Ocultos"', false, () => { cambiar('clientes', k, { oculto: false }); });
+      return; }
+    case 'mostrar': cambiar('clientes', d.k, { oculto: false }); E.sheet = null; avisa(`${primerNombre(cli(d.k).n)} vuelve a la lista`, ''); return;
+    case 'borrar-todo': if (!E.confirmar) { E.confirmar = true; break; } borrarTodo(d.k); return;
+    case 'deshacer': { const f = E.deshacer; E.deshacer = null; E.toast = null; clearTimeout(toastT); if (f) f(); break; }
+    case 'portada': if (!fotosDe(E.ficha).length && E.fotos[E.ficha] !== 'cargando') { elegirFoto({ tipo: 'agregar', k: E.ficha }); return; } E.sheet = 'portada'; break;
+    case 'foto-agregar': elegirFoto({ tipo: 'agregar', k: E.ficha }); E.sheet = null; break;
+    case 'foto-reemplazar': elegirFoto({ tipo: 'reemplazar', k: d.k, id: d.id }); E.sheet = null; break;
+    case 'foto-principal': hacerPrincipal(d.k, d.id); E.sheet = null; if (E.viewer) E.viewer.i = 0; avisa('Foto principal cambiada', cli(d.k).n); return;
+    case 'foto-borrar': borrarFoto(d.k, d.id); E.sheet = null; return;
+    case 'editar-fotos': E.editFotos = !E.editFotos; E.editNota = false; break;
+    case 'fusionar': E.fus = { de: E.ficha, modo: 'ficha', q: '', a: null, nombre: null }; E.sheet = 'fusion'; break;
+    case 'duda-otro': E.fus = { de: d.k, modo: 'duda', q: '', a: null, nombre: null }; E.sheet = 'fusion'; break;
+    case 'fus-elegir':
+      if (E.fus.modo === 'duda') { const a = d.k; E.sheet = null; confirmarDuda(E.fus.de, a); return; }
+      E.fus.a = d.k; E.fus.nombre = cli(d.k).n; break;
+    case 'fus-nombre': E.fus.nombre = d.v; break;
+    case 'fus-volver': E.fus.a = null; break;
+    case 'fus-ok': { const F = E.fus; E.sheet = null; fusionar(F.de, F.a, F.nombre || cli(F.a).n, true); return; }
+    case 'duda-si': confirmarDuda(cli((E.citas.find((x) => x.id === d.id) || {}).cl).id, d.k); return;
+    case 'duda-nuevo': {
+      const k = d.k; cambiar('clientes', k, { prov: false });
+      E.citas.filter((y) => y.cl === k && y.dudas).forEach((y) => cambiar('citas', y.id, { dudas: null }));
+      avisa(`${primerNombre(cli(k).n)} quedó como cliente nuevo`, ''); return; }
     case 'perdonar': cambiar('clientes', E.ficha, { debe: 0 }); break;
     case 'per': E.per = d.v; break;
     case 'nueva': {
@@ -485,6 +743,7 @@ function act(a, d) {
       const ya = buscarCliente(n, E.form.tel);
       const id = ya ? ya.id : nuevoId('clientes');
       if (!ya) cambiar('clientes', id, { n, tel: E.form.tel.trim(), corte: [], vis: 0, creado: Date.now() });
+      else { if (ya.oculto) cambiar('clientes', id, { oculto: false }); avisa(`${ya.n} ya estaba anotado`, 'Te muestro su ficha'); }
       E.sheet = null; E.from = 'clientes'; E.ficha = id; E.screen = 'ficha'; break; }
     case 'cita': E.citaSel = d.id; E.sheet = 'cita'; E.quitar = false; E.form = {}; break;
     case 'cambiar-hora': { const c = E.citas.find((x) => x.id === E.citaSel); E.form = { editH: true, fecha: c.fecha, hora: c.h, serv: c.serv || 'basico' }; break; }
@@ -512,7 +771,10 @@ function guardarNueva() {
   let id = f.cl;
   if (!id) { const ya = buscarCliente(n, f.tel); if (ya) id = ya.id; }
   if (!id) { id = nuevoId('clientes'); b.set(ref('clientes', id), { n, tel: (f.tel || '').trim(), corte: [], vis: 0, creado: Date.now() }); }
-  else if (f.tel && !cli(id).tel) b.set(ref('clientes', id), { tel: f.tel.trim() }, { merge: true });
+  else {
+    if (f.tel && !cli(id).tel) b.set(ref('clientes', id), { tel: f.tel.trim() }, { merge: true });
+    if (cli(id).oculto) b.set(ref('clientes', id), { oculto: false }, { merge: true }); // vuelve a la lista
+  }
   b.set(ref('citas', nuevoId('citas')), { fecha: f.fecha, h: f.hora, cl: id, serv: f.serv, est: 'pendiente', creado: Date.now() });
   b.commit().catch(fallo);
   E.sheet = null; E.screen = 'hoy'; E.dia = f.fecha;
@@ -530,7 +792,7 @@ function confirmarCobro(cur) {
   if (k.debe) cambios.debe = 0;
   if (k.foto) cambios.thumb = k.thumb;
   b.set(ref('clientes', cur.cl), cambios, { merge: true });
-  if (k.foto) b.set(ref('fotos', nuevoId('fotos')), { cl: cur.cl, fecha: cur.fecha, data: k.foto, creado: Date.now() });
+  if (k.foto) { const ahora = Date.now(); b.set(ref('fotos', nuevoId('fotos')), { cl: cur.cl, fecha: cur.fecha, data: k.foto, mini: k.thumb, creado: ahora, orden: -ahora }); }
   b.commit().catch(fallo);
   delete E.fotos[cur.cl];
   E.sheet = null; E.cobro = null; E.screen = 'hoy'; E.dia = hoyISO();
@@ -539,20 +801,9 @@ function confirmarCobro(cur) {
 
 async function fotoElegida(tipo, file) {
   try {
-    if (tipo === 'cobro') {
-      E.cobro.subiendo = true; E.forzar = true; render();
-      const [foto, mini] = await Promise.all([comprimir(file, 1000, 0.72), comprimir(file, 240, 0.7)]);
-      Object.assign(E.cobro, { foto, thumb: mini, subiendo: false });
-    } else {
-      const k = E.ficha;
-      const [foto, mini] = await Promise.all([comprimir(file, 1000, 0.72), comprimir(file, 240, 0.7)]);
-      const b = writeBatch(db);
-      b.set(ref('fotos', nuevoId('fotos')), { cl: k, fecha: hoyISO(), data: foto, creado: Date.now() });
-      b.set(ref('clientes', k), { thumb: mini }, { merge: true });
-      b.commit().catch(fallo);
-      delete E.fotos[k]; cargarFotos(k);
-      avisa('Foto agregada', cli(k).n);
-    }
+    E.cobro.subiendo = true; E.forzar = true; render();
+    const [foto, mini] = await Promise.all([comprimir(file, 1000, 0.72), comprimir(file, 240, 0.7)]);
+    Object.assign(E.cobro, { foto, thumb: mini, subiendo: false });
   } catch (e) { if (E.cobro) E.cobro.subiendo = false; avisa('No se pudo usar esa foto', 'Prueba con otra', true); }
   E.forzar = true; render();
 }
@@ -562,14 +813,165 @@ async function cargarFotos(k) {
   E.fotos[k] = 'cargando';
   try {
     const s = await getDocs(query(R('fotos'), where('cl', '==', k)));
-    E.fotos[k] = s.docs.map((x) => Object.assign({ id: x.id }, x.data())).sort((a, b) => (b.creado || 0) - (a.creado || 0));
+    E.fotos[k] = s.docs.map((x) => Object.assign({ id: x.id }, x.data())).sort((a, b) => ordenFoto(a) - ordenFoto(b));
   } catch (e) { console.error(e); delete E.fotos[k]; }
   pedirRender();
 }
 
+/* ---------- Fotos de la ficha ---------- */
+// La primera foto es la principal: la grande de arriba y la miniatura de la lista (campo "thumb" del cliente).
+// Sin "capture": el iPhone deja elegir entre sacar foto o la galería.
+const picker = document.createElement('input');
+picker.type = 'file'; picker.accept = 'image/*'; picker.className = 'vis-hidden'; picker.setAttribute('aria-hidden', 'true');
+document.body.appendChild(picker);
+let pickerPara = null;
+function elegirFoto(para) { pickerPara = para; picker.value = ''; picker.click(); }
+picker.addEventListener('change', () => { const f = picker.files && picker.files[0], para = pickerPara; pickerPara = null; if (f && para) fotoNueva(para, f); });
+
+async function fotoNueva(para, file) {
+  const k = para.k;
+  avisa('Preparando foto…', '');
+  let data, mini;
+  try { [data, mini] = await Promise.all([comprimir(file, 1000, 0.72), comprimir(file, 240, 0.7)]); }
+  catch (e) { avisa('No se pudo usar esa foto', 'Prueba con otra', true); return; }
+  if (!Array.isArray(E.fotos[k])) { delete E.fotos[k]; await cargarFotos(k); }
+  const fs = fotosDe(k);
+  if (para.tipo === 'reemplazar') {
+    const f = fs.find((x) => x.id === para.id); if (!f) return;
+    Object.assign(f, { data, mini });
+    setDoc(ref('fotos', f.id), { data, mini }, { merge: true }).catch(fallo);
+    if (fs[0] === f) syncThumb(k);
+    avisa('Foto cambiada', cli(k).n);
+  } else {
+    const ahora = Date.now(), id = nuevoId('fotos');
+    const f = { id, cl: k, fecha: hoyISO(), data, mini, creado: ahora, orden: -ahora };
+    fs.unshift(f); E.fotos[k] = fs;
+    const { id: _, ...datos } = f;
+    setDoc(ref('fotos', id), datos).catch(fallo);
+    syncThumb(k);
+    avisa('Foto agregada', `Quedó como principal de ${primerNombre(cli(k).n)}`);
+  }
+  E.forzar = true; render();
+}
+// Deja la miniatura del cliente igual a su primera foto.
+async function syncThumb(k) {
+  const f = fotosDe(k)[0];
+  let mini = null;
+  if (f) { if (!f.mini) { try { f.mini = await comprimir(f.data, 240, 0.7); setDoc(ref('fotos', f.id), { mini: f.mini }, { merge: true }).catch(() => {}); } catch (e) { f.mini = null; } } mini = f.mini || null; }
+  if (E.clientes[k] && E.clientes[k].thumb === mini) return;
+  cambiar('clientes', k, { thumb: mini });
+  pedirRender();
+}
+// Guarda el orden de todas sus fotos tal como están en pantalla.
+function guardarOrden(k) {
+  const L = lotes();
+  fotosDe(k).forEach((f, n) => { f.orden = n; L('set', ref('fotos', f.id), { orden: n }, { merge: true }); });
+  L.fin().catch(fallo);
+  syncThumb(k);
+}
+function moverFoto(k, id, destId) {
+  const fs = fotosDe(k), i = fs.findIndex((f) => f.id === id), j = fs.findIndex((f) => f.id === destId);
+  if (i < 0 || j < 0 || i === j) return;
+  const [f] = fs.splice(i, 1); fs.splice(j, 0, f);
+  guardarOrden(k);
+}
+function hacerPrincipal(k, id) {
+  const fs = fotosDe(k), i = fs.findIndex((f) => f.id === id); if (i <= 0) return;
+  const [f] = fs.splice(i, 1); fs.unshift(f);
+  guardarOrden(k);
+}
+function borrarFoto(k, id) {
+  const fs = fotosDe(k), i = fs.findIndex((f) => f.id === id); if (i < 0) return;
+  const [f] = fs.splice(i, 1);
+  deleteDoc(ref('fotos', id)).catch(fallo);
+  if (i === 0) syncThumb(k);
+  if (E.viewer && E.viewer.k === k) { if (!fs.length) E.viewer = null; else E.viewer.i = Math.min(E.viewer.i, fs.length - 1); }
+  if (!fs.length) E.editFotos = false;
+  avisa('Foto borrada', '', false, () => {
+    const lista = fotosDe(k); lista.splice(Math.min(i, lista.length), 0, f);
+    const { id: _, ...datos } = f;
+    setDoc(ref('fotos', f.id), datos).catch(fallo);
+    if (i === 0) syncThumb(k);
+    E.forzar = true; render();
+  });
+}
+
+/* ---------- Juntar fichas, confirmar llegadas, borrar ---------- */
+// Pasa todo lo de "de" a la ficha "a" y borra "de". El nombre que queda lo elige el barbero;
+// los otros nombres quedan como alias para que el QR los siga reconociendo.
+async function fusionar(de, a, nombre, irAFicha) {
+  const D = E.clientes[de], A = E.clientes[a];
+  if (!D || !A || de === a) return;
+  avisa('Juntando fichas…', '');
+  try {
+    const [cs, vs, fs, vsA] = await Promise.all([
+      getDocs(query(R('citas'), where('cl', '==', de))), getDocs(query(R('visitas'), where('cl', '==', de))),
+      getDocs(query(R('fotos'), where('cl', '==', de))),
+      nombre !== A.n ? getDocs(query(R('visitas'), where('cl', '==', a))) : Promise.resolve({ docs: [] }),
+    ]);
+    const L = lotes();
+    cs.docs.forEach((d) => L('set', d.ref, { cl: a, dudas: null }, { merge: true }));
+    vs.docs.forEach((d) => L('set', d.ref, { cl: a, n: nombre }, { merge: true }));
+    vsA.docs.forEach((d) => L('set', d.ref, { n: nombre }, { merge: true }));
+    fs.docs.forEach((d) => L('set', d.ref, { cl: a }, { merge: true }));
+    const unir = (x, y) => [...new Set([...arr(x), ...arr(y)])];
+    const notas = [A.notas, D.notas].filter(Boolean).filter((x, i, l) => l.indexOf(x) === i).join('\n');
+    const fotosA = fotosDe(a).length || A.thumb;
+    const datos = sinVacios({
+      n: nombre, tel: A.tel || D.tel || '', ig: A.ig || D.ig || '', email: A.email || D.email || '', cumple: A.cumple || D.cumple || '',
+      refe: A.refe || D.refe || '', notas, corte: arr(A.corte).length ? A.corte : arr(D.corte),
+      vis: (A.vis || 0) + (D.vis || 0), ult: [A.ult, D.ult].filter(Boolean).sort().pop() || undefined, debe: (A.debe || 0) + (D.debe || 0),
+      fav: !!(A.fav || D.fav), oculto: false, prov: false,
+      alias: unir(unir(A.alias, D.alias), [normal(A.n), normal(D.n)]).filter((x) => x && x !== normal(nombre)),
+      devs: unir(A.devs, D.devs), thumb: fotosA ? A.thumb || null : D.thumb || null,
+      creado: Math.min(A.creado || Date.now(), D.creado || Date.now()),
+    });
+    L('set', ref('clientes', a), datos, { merge: true });
+    L('delete', ref('clientes', de));
+    L.fin().catch(fallo);
+    delete E.fotos[a]; delete E.fotos[de];
+    if (E.ficha === de || irAFicha) { E.ficha = a; if (E.screen === 'ficha' || irAFicha) { E.screen = 'ficha'; if (E.from === 'ficha') E.from = 'clientes'; } }
+    cargarFotos(a).then(() => syncThumb(a));
+    avisa('Fichas juntadas', nombre);
+  } catch (e) { fallo(e); }
+}
+// "Es X": la persona que avisó por QR (ficha provisoria p) es el cliente a.
+// Si a tenía hora hoy, esa hora queda como "llegó" y el aviso suelto se quita.
+function confirmarDuda(p, a) {
+  if (!p || !E.clientes[p] || !E.clientes[a]) return;
+  const hoy = hoyISO(), suelta = E.citas.find((y) => y.cl === p && y.fecha === hoy && y.est === 'llego' && y.sinHora);
+  const suya = citasDe(hoy).find((y) => y.cl === a && y.est === 'pendiente');
+  if (suelta && suya) {
+    cambiar('citas', suya.id, { est: 'llego', llego: suelta.llego || hhmm() });
+    cambiar('citas', suelta.id, { est: 'quitada', dudas: null });
+    E.citas = E.citas.filter((y) => y.id !== suelta.id);
+  }
+  fusionar(p, a, cli(a).n, E.screen === 'ficha');
+}
+async function borrarTodo(k) {
+  const c = E.clientes[k]; if (!c) return;
+  if (E.citas.some((y) => y.cl === k && y.est === 'encurso')) { avisa('Está en la silla', 'Termina su corte primero', true); return; }
+  E.sheet = null; E.confirmar = false;
+  if (E.screen === 'ficha' && E.ficha === k) E.screen = 'clientes';
+  try {
+    const snaps = await Promise.all(['citas', 'visitas', 'fotos'].map((col) => getDocs(query(R(col), where('cl', '==', k)))));
+    const L = lotes();
+    snaps.forEach((sn) => sn.docs.forEach((d) => L('delete', d.ref)));
+    L('delete', ref('clientes', k));
+    L.fin().catch(fallo);
+    delete E.fotos[k];
+    avisa(`${c.n} borrado`, 'Se borró su ficha, fotos, horas y cortes');
+  } catch (e) { fallo(e); }
+}
+
 /* ---------- Eventos ---------- */
 root.addEventListener('click', (e) => {
-  const b = e.target.closest('[data-a]'); if (!b || !root.contains(b)) return;
+  // El toque que termina un gesto (deslizar, mantener presionado) no cuenta como toque.
+  if (E.tragar) { E.tragar = false; e.preventDefault(); return; }
+  const b = e.target.closest('[data-a]');
+  // Con un cliente deslizado (X a la vista), tocar cualquier otra cosa lo cierra.
+  if (E.swAbierto && !(b && b.dataset.a === 'borrar-cli')) { E.swAbierto = null; E.forzar = true; render(); return; }
+  if (!b || !root.contains(b)) return;
   if (b.dataset.a === 'cerrar-fondo') { if (e.target === b) act('cerrar', {}); return; }
   act(b.dataset.a, b.dataset);
 });
@@ -588,14 +990,95 @@ root.addEventListener('input', (e) => {
   if (k === 'e-hora') f.hora = t.value;
   if (k === 'f-n') f.n = t.value;
   if (k === 'f-tel') f.tel = t.value;
-  if (k === 'f-k' || k === 'f-v') {
-    const i = +t.dataset.i; f.corte[i][k === 'f-k' ? 'k' : 'v'] = t.value;
-    const ult = f.corte[f.corte.length - 1];
-    if (ult.k || ult.v) { f.corte.push({ k: '', v: '' }); const box = t.closest('.edit'), fila = document.createElement('div'); const j = f.corte.length - 1;
-      fila.className = 'r'; fila.innerHTML = `<input data-in="f-k" data-i="${j}" placeholder="Ej: Barba" aria-label="Parte"><input data-in="f-v" data-i="${j}" placeholder="Ej: Perfilada" aria-label="Cómo">`;
-      box.insertBefore(fila, box.lastElementChild); }
+  if (k === 'f-ig') f.ig = t.value;
+  if (k === 'f-email') f.email = t.value;
+  if (k === 'f-cumple') f.cumple = t.value;
+  if (k === 'f-refe') f.refe = t.value;
+  if (k === 'f-notas') f.notas = t.value;
+  if (k === 'f-k' || k === 'f-v') { const i = +t.dataset.i; if (f.corte[i]) f.corte[i][k === 'f-k' ? 'k' : 'v'] = t.value; }
+  if (k === 'fus-q' && E.fus) { E.fus.q = t.value; const l = root.querySelector('[data-fus]'); if (l) l.innerHTML = listaFusion(); }
+});
+
+/* ---------- Gestos ---------- */
+// Deslizar un cliente: ← deja ver la X (borrar u ocultar), → marca o quita favorito.
+// Fotos: mantener presionada una miniatura entra a "ordenar o borrar"; ahí se arrastran para ordenar.
+const ABRE = 76, UMBRAL_FAV = 80;
+let G = null;
+const finGesto = () => { if (G && G.timer) clearTimeout(G.timer); G = null; if (E.gesto) { E.gesto = false; E.forzar = true; render(); } };
+root.addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  E.tragar = false;
+  if (G) finGesto();
+  const x = e.clientX, y = e.clientY;
+  const fila = e.target.closest('.swi .cli');
+  if (fila) { const k = fila.closest('.swi').dataset.sw; G = { tipo: 'sw', el: fila, sw: fila.closest('.swi'), k, x, y, base: E.swAbierto === k ? -ABRE : 0, modo: null, t: 0 }; return; }
+  const ft = e.target.closest('[data-ft]');
+  if (!ft || e.target.closest('.fx') || E.screen !== 'ficha' || E.sheet || E.viewer) return;
+  if (E.editFotos && ft.classList.contains('ft')) {
+    const tiles = [...root.querySelectorAll('.fgrid .ft[data-ft]')].map((t) => ({ id: t.dataset.ft, el: t, r: t.getBoundingClientRect() }));
+    G = { tipo: 'arr', el: ft, id: ft.dataset.ft, x, y, tiles, dest: null, mov: false };
+    try { ft.setPointerCapture(e.pointerId); } catch (_) { /* nada */ }
+    return;
+  }
+  if (!E.editFotos) {
+    G = { tipo: 'lp', x, y, timer: setTimeout(() => {
+      if (!G || G.tipo !== 'lp') return;
+      G = null; E.tragar = true; E.editFotos = true; E.editNota = false;
+      if (navigator.vibrate) navigator.vibrate(12);
+      E.forzar = true; render();
+    }, 450) };
   }
 });
+root.addEventListener('pointermove', (e) => {
+  if (!G) return;
+  const dx = e.clientX - G.x, dy = e.clientY - G.y;
+  if (G.tipo === 'lp') { if (Math.hypot(dx, dy) > 8) { clearTimeout(G.timer); G = null; } return; }
+  if (G.tipo === 'sw') {
+    if (!G.modo) {
+      if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.3) { G.modo = 'h'; E.gesto = true; G.el.style.transition = 'none'; }
+      else if (Math.abs(dy) > 10) { G = null; return; } else return;
+    }
+    const t = Math.max(-140, Math.min(140, G.base + dx)); G.t = t;
+    G.el.style.transform = `translateX(${t}px)`;
+    G.sw.classList.toggle('der', t > 0); G.sw.classList.toggle('listo-fav', t > UMBRAL_FAV);
+    return;
+  }
+  if (G.tipo === 'arr') {
+    if (!G.mov && Math.hypot(dx, dy) < 6) return;
+    if (!G.mov) { G.mov = true; E.gesto = true; G.el.classList.add('arrastrando'); }
+    G.el.style.transform = `translate(${dx}px, ${dy}px) scale(1.06)`;
+    let mejor = null, dist = Infinity;
+    for (const t of G.tiles) { const cx = t.r.left + t.r.width / 2, cy = t.r.top + t.r.height / 2, d = Math.hypot(e.clientX - cx, e.clientY - cy); if (d < dist) { dist = d; mejor = t; } }
+    const dest = mejor && dist < mejor.r.width ? mejor.id : null;
+    if (dest !== G.dest) { G.tiles.forEach((t) => t.el.classList.toggle('destino', t.id === dest && t.id !== G.id)); G.dest = dest; }
+    e.preventDefault();
+  }
+}, { passive: false });
+function soltar(e, cancelado) {
+  if (!G) return;
+  const g = G;
+  if (g.tipo === 'lp') { clearTimeout(g.timer); G = null; return; }
+  if (g.tipo === 'sw') {
+    G = null;
+    if (!g.modo) return; // fue un toque: lo maneja el click
+    E.tragar = true; E.gesto = false;
+    g.el.style.transition = ''; g.el.style.transform = '';
+    if (!cancelado && g.t > UMBRAL_FAV) { E.swAbierto = null; act('fav', { k: g.k }); return; }
+    E.swAbierto = !cancelado && g.t < -ABRE / 2 ? g.k : null;
+    E.forzar = true; render(); return;
+  }
+  if (g.tipo === 'arr') {
+    G = null; E.gesto = false;
+    if (!g.mov) { if (!cancelado) { E.tragar = true; E.fotoSel = g.id; E.sheet = 'foto'; } E.forzar = true; render(); return; }
+    E.tragar = true;
+    if (!cancelado && g.dest && g.dest !== g.id) moverFoto(E.ficha, g.id, g.dest);
+    E.forzar = true; render();
+  }
+}
+root.addEventListener('pointerup', (e) => soltar(e, false));
+root.addEventListener('pointercancel', (e) => soltar(e, true));
+// Sin el menú del iPhone (guardar imagen, copiar) al mantener presionada una foto.
+root.addEventListener('contextmenu', (e) => { if (e.target.closest('[data-ft], .hero, .thumb, .cli')) e.preventDefault(); });
 root.addEventListener('change', (e) => {
   const t = e.target.dataset.file; if (!t || !e.target.files || !e.target.files[0]) return;
   fotoElegida(t, e.target.files[0]);
@@ -646,27 +1129,35 @@ function convertirLlegada(b, refLl, x, llId) {
   const cuando = x.ts && x.ts.toDate ? x.ts.toDate() : new Date();
   b.delete(refLl);
   if (hoyISO(cuando) !== hoyISO()) return null;
-  {
-    const hora = hhmm(cuando), hoy = hoyISO();
-    let c = buscarCliente(x.nombre, x.tel);
-    const pendientes = citasDe(hoy).filter((y) => y.est === 'pendiente');
-    let cita = c && pendientes.find((y) => y.cl === c.id);
-    if (!cita) {
-      const n1 = normal(x.nombre).split(' ')[0];
-      const cand = pendientes.filter((y) => normal(cli(y.cl).n).split(' ')[0] === n1);
-      if (cand.length === 1) { cita = cand[0]; c = cli(cita.cl); }
-    }
-    if (cita) {
-      b.set(ref('citas', cita.id), { est: 'llego', llego: hora }, { merge: true });
-      if (x.tel && !c.tel) b.set(ref('clientes', c.id), { tel: x.tel }, { merge: true });
-      E.cmp[cita.id] = undefined;
-    } else {
-      let id = c && c.id;
-      if (!id) { id = 'll' + llId; b.set(ref('clientes', id), { n: capitalizar(x.nombre), tel: x.tel || '', corte: [], vis: 0, creado: Date.now() }, { merge: true }); }
-      b.set(ref('citas', 'll' + llId), { fecha: hoy, h: hora, cl: id, serv: 'basico', est: 'llego', llego: hora, sinHora: true, conHora: !!x.conHora, creado: Date.now() }, { merge: true });
-    }
-    return [`${capitalizar(primerNombre(x.nombre))} llegó`, cita ? `Su hora ${cita.h}` : 'Sin hora: quedó en la fila'];
+  const hora = hhmm(cuando), hoy = hoyISO();
+  const pendientes = citasDe(hoy).filter((y) => y.est === 'pendiente');
+  const { c, dudas } = identificar(x, pendientes);
+  const cita = c && pendientes.find((y) => y.cl === c.id);
+  if (c) {
+    // Lo que escribió el cliente y su celular quedan en la ficha para reconocerlo la próxima vez.
+    const extra = {}, nn = normal(x.nombre);
+    if (x.tel && !c.tel) extra.tel = x.tel;
+    if (c.oculto) extra.oculto = false;
+    if (nn && nn !== normal(c.n) && !arr(c.alias).includes(nn)) extra.alias = arrayUnion(nn);
+    if (x.dev && !arr(c.devs).includes(x.dev)) extra.devs = arrayUnion(x.dev);
+    if (Object.keys(extra).length) b.set(ref('clientes', c.id), extra, { merge: true });
   }
+  if (cita) {
+    b.set(ref('citas', cita.id), { est: 'llego', llego: hora }, { merge: true });
+    E.cmp[cita.id] = undefined;
+    return [`${capitalizar(primerNombre(c.n))} llegó`, `Su hora ${cita.h}`];
+  }
+  let id = c && c.id;
+  if (!id) {
+    // Nadie seguro: ficha nueva. Si se parece a alguien, queda "sin confirmar" y el barbero decide en Hoy.
+    id = 'll' + llId;
+    b.set(ref('clientes', id), sinVacios({ n: capitalizar(x.nombre), tel: x.tel || '', corte: [], vis: 0, creado: Date.now(),
+      devs: x.dev ? [x.dev] : [], prov: dudas.length ? true : undefined }), { merge: true });
+  }
+  b.set(ref('citas', 'll' + llId), sinVacios({ fecha: hoy, h: hora, cl: id, serv: 'basico', est: 'llego', llego: hora, sinHora: true, conHora: !!x.conHora,
+    creado: Date.now(), dudas: !c && dudas.length ? dudas : undefined }), { merge: true });
+  const quien = capitalizar(primerNombre(c ? c.n : x.nombre));
+  return [`${quien} llegó`, !c && dudas.length ? `¿Es ${cli(dudas[0]).n}? Confírmalo en Hoy` : 'Sin hora: quedó en la fila'];
 }
 
 /* ---------- Arranque ---------- */

@@ -2,7 +2,7 @@
 // Solo puede CREAR un aviso; no ve ni toca datos del barbero (ver firestore.rules).
 import { firebaseConfig } from './config.js';
 import { iniciar, entrar, db, collection, addDoc, serverTimestamp } from './db.js';
-import { hhmm, capitalizar, primerNombre, esc, leerLocal, guardarLocal, EMU, CONFIG_EMU } from './comun.js';
+import { hhmm, capitalizar, primerNombre, esc, leerLocal, guardarLocal, idCelular, EMU, CONFIG_EMU } from './comun.js';
 
 const app = document.getElementById('app');
 const P = new URLSearchParams(location.search).get('p') || '';
@@ -54,10 +54,15 @@ async function enviar(conHora) {
   error = ''; enviando = conHora ? 'si' : 'no'; dibujar();
   try {
     await listo;
-    await Promise.race([
-      addDoc(collection(db, 'locales', P, 'llegadas'), { nombre: nombre.slice(0, 60), tel: tel.slice(0, 20), conHora, ts: serverTimestamp() }),
+    const aviso = { nombre: nombre.slice(0, 60), tel: tel.slice(0, 20), conHora, ts: serverTimestamp() };
+    const mandar = (datos) => Promise.race([
+      addDoc(collection(db, 'locales', P, 'llegadas'), datos),
       new Promise((_, mal) => setTimeout(() => mal(new Error('tiempo')), 15000)),
     ]);
+    // El código del celular deja que la app del barbero lo reconozca la próxima vez.
+    // Si las reglas viejas todavía no lo aceptan, se manda el aviso sin él.
+    try { await mandar(Object.assign({ dev: idCelular() }, aviso)); }
+    catch (e) { if (e && e.code === 'permission-denied') await mandar(aviso); else throw e; }
     yo = { nombre, tel };
     guardarLocal('bv_yo', JSON.stringify(yo));
     horaAviso = hhmm();

@@ -12,7 +12,8 @@ rules_version = '2';
 //   Un teléfono se suma como dueño solo si manda el sello correcto.
 //
 // /locales/{publico}/llegadas/{id}
-//   El cliente que escanea el QR solo puede CREAR un aviso (nombre, teléfono, si tiene hora).
+//   El cliente que escanea el QR solo puede CREAR un aviso (nombre, teléfono, si tiene hora y un
+//   código al azar de su celular para reconocerlo la próxima vez).
 //   No puede leer, cambiar ni borrar nada. Solo los dueños leen y borran.
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -51,7 +52,9 @@ service cloud.firestore {
       match /llegadas/{id} {
         allow create: if conSesion()
                       && exists(/databases/$(database)/documents/locales/$(p))
-                      && request.resource.data.keys().hasOnly(['nombre', 'tel', 'conHora', 'ts'])
+                      && request.resource.data.keys().hasOnly(['nombre', 'tel', 'conHora', 'ts', 'dev'])
+                      && (!('dev' in request.resource.data)
+                          || (request.resource.data.dev is string && request.resource.data.dev.matches('^[A-Za-z0-9]{16,40}$')))
                       && request.resource.data.nombre is string
                       && request.resource.data.nombre.size() >= 1 && request.resource.data.nombre.size() <= 60
                       && request.resource.data.tel is string && request.resource.data.tel.size() <= 20

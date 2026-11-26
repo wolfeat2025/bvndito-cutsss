@@ -33,22 +33,78 @@ export function idAzar(n) {
 export const leerLocal = (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } };
 export const guardarLocal = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch (e) { /* modo privado */ } };
 
-// Achica una foto del celular a JPEG. Devuelve un data URL (se guarda tal cual en Firestore).
+// Achica una foto a JPEG. Recibe el archivo del celular o un data URL ya guardado.
+// Devuelve un data URL (se guarda tal cual en Firestore).
 export function comprimir(file, max, calidad) {
   return new Promise((ok, mal) => {
-    const url = URL.createObjectURL(file);
+    const propio = typeof file !== 'string';
+    const url = propio ? URL.createObjectURL(file) : file;
+    const soltar = () => { if (propio) URL.revokeObjectURL(url); };
     const img = new Image();
     img.onload = () => {
       const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
       const c = document.createElement('canvas');
       c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
       c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-      URL.revokeObjectURL(url);
+      soltar();
       ok(c.toDataURL('image/jpeg', calidad));
     };
-    img.onerror = () => { URL.revokeObjectURL(url); mal(new Error('No se pudo leer la foto')); };
+    img.onerror = () => { soltar(); mal(new Error('No se pudo leer la foto')); };
     img.src = url;
   });
+}
+
+// Identificador al azar de este celular (página del QR). Sirve para reconocer al cliente la próxima vez.
+export function idCelular() {
+  let d = leerLocal('bv_dev');
+  if (!/^[A-Za-z0-9]{16,40}$/.test(d || '')) { d = idAzar(20); guardarLocal('bv_dev', d); }
+  return d;
+}
+
+// Instagram escrito de cualquier forma (@usuario, link del perfil) → "usuario".
+export const igLimpio = (s) => String(s || '').trim()
+  .replace(/^https?:\/\/(www\.)?instagram\.com\//i, '').replace(/[/?#].*$/, '').replace(/^@+/, '')
+  .replace(/[^A-Za-z0-9._]/g, '').slice(0, 30);
+
+// Teléfono chileno → número para wa.me (56 9 XXXX XXXX). Vacío si no se entiende.
+export function numWhatsApp(t) {
+  const d = String(t || '').replace(/\D/g, '');
+  if (d.length === 11 && d.startsWith('569')) return d;
+  if (d.length === 9 && d.startsWith('9')) return '56' + d;
+  if (d.length === 8) return '569' + d;
+  if (d.length >= 10) return d;
+  return '';
+}
+
+// ¿Qué tan parecido es un nombre escrito por el cliente al de una ficha? 0 a 100.
+//  100: igual (sin tildes ni mayúsculas) al nombre o a un alias.
+//   80: todas las palabras calzan y el primer nombre es el mismo ("Matias" → "Matías Berrios").
+//   60: todas las palabras calzan pero no empieza igual ("Berrios" → "Matías Berrios").
+//   50: el primer nombre se parece ("Mati" → "Matías", "Matis" → "Matías").
+function distancia(a, b) {
+  if (Math.abs(a.length - b.length) > 1) return 2;
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++)
+    d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[a.length][b.length];
+}
+const palabras = (s) => normal(s).split(' ').filter(Boolean);
+const calza = (w, v, primera) => w === v
+  || ((primera ? w.length >= 3 : true) && v.startsWith(w))
+  || (primera && v.length >= 3 && w.startsWith(v))
+  || (w.length >= 4 && v.length >= 4 && distancia(w, v) <= 1);
+export function parecido(escrito, nombres) {
+  const t = palabras(escrito); if (!t.length) return 0;
+  let mejor = 0;
+  for (const n of nombres) {
+    const u = palabras(n); if (!u.length) continue;
+    if (t.join(' ') === u.join(' ')) return 100;
+    const todas = t.every((w, i) => u.some((v) => calza(w, v, i === 0)));
+    if (todas) mejor = Math.max(mejor, calza(t[0], u[0], true) ? 80 : 60);
+    else if (calza(t[0], u[0], true)) mejor = Math.max(mejor, 50);
+  }
+  return mejor;
 }
 
 // Modo de prueba local: ?emu=1 usa los emuladores de Firebase en este PC.
