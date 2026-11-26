@@ -54,6 +54,28 @@ Novedades:
 - **Clientes**: deslizar ← para borrar u ocultar, → para favorito. Filtros (favoritos, deben, con hora, nuevos,
   frecuentes, +30 días sin venir, ocultos), orden y búsqueda por nombre, teléfono, Instagram o corte.
 
+## Versión 3 (26 nov)
+
+**Publicar**: las reglas de Firestore no cambian (si ya se publicaron las de la v2, basta con subir a GitHub).
+En el iPhone, cerrar y abrir la app hasta que *Mis números* diga **v3 · 26 nov**.
+
+Novedades:
+
+- **Aviso de choque**: si una hora nueva (o una que se cambia) queda a menos de 60 min de otro cliente,
+  sale "Ya tienes a … a las …" con *Agendar igual* o *Cambiar hora*. Bajo el campo de hora se ven las horas
+  ya tomadas ese día.
+- **Recordar por WhatsApp**: en un día que viene, cada hora pendiente tiene *Recordar*. Abre WhatsApp con el
+  mensaje listo (si no tiene teléfono pero sí Instagram, copia el mensaje y abre su perfil). Queda
+  "✓ Recordado" y arriba se ve "Recordados 2 de 5". Si se le cambia la hora, vuelve a quedar sin recordar.
+- **¿Cuándo vuelve?**: al cobrar, si el cliente no tiene otra hora, sugiere la próxima según cada cuánto viene
+  (o en 3 semanas si es nuevo), el mismo día de la semana y a la misma hora. Con un toque abre *Agregar hora*.
+- **Corregir o anular un cobro**: en un corte ya cobrado, *Corregir cobro* cambia servicio, extras, pago,
+  total y minutos. *Anular cobro* (dos toques) lo deja como "Llegó", resta la visita y tiene *Deshacer*.
+  La foto se queda.
+- **¿Cuánto duró?**: si el reloj marcó menos de 5 min, el cobro pregunta cuánto duró de verdad (20 a 60 o
+  escrito). Así ese corte sí cuenta en *Mis números*.
+- Código: las reglas nuevas de agenda están aparte en `js/agenda.js` (solo cálculos, sin pantalla).
+
 ## Lo que esta versión de prueba NO hace todavía
 
 - El bot de Instagram no está conectado: las horas se agregan con el botón +, y el aviso de "No vino" se copia para pegarlo a mano.

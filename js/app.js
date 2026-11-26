@@ -3,6 +3,7 @@
 import { firebaseConfig } from './config.js';
 import { iniciar, entrar, db, doc, collection, onSnapshot, setDoc, deleteDoc, query, where, getDocs, writeBatch, arrayUnion } from './db.js';
 import { hoyISO, hhmm, sumarDias, lunesDe, deISO, fechaCorta, fechaLarga, normal, tel8, capitalizar, primerNombre, esc, pesos, idAzar, leerLocal, guardarLocal, comprimir, igLimpio, numWhatsApp, parecido, EMU, CONFIG_EMU } from './comun.js';
+import { buscarChoque, horasTomadas, fechaSugerida, redondearCuarto, mensajeRecordatorio, minutosManuales } from './agenda.js';
 
 /* ---------- Negocio ---------- */
 const SERV = { basico: { n: 'Básico', p: 10000 }, completo: { n: 'Completo', p: 15000 } };
@@ -12,7 +13,8 @@ const MULTA = 4000;
 const RESERVA_MIN = 60;
 const MIN_VALIDO = 5;
 const codigoOk = (c) => typeof c === 'string' && /^[A-Za-z0-9]{24,64}$/.test(c);
-const VERSION_APP = 'v2 · 26 nov';
+const VERSION_APP = 'v3 · 26 nov';
+const MIN_CHIPS = [20, 30, 40, 50, 60];
 const PARTES = ['Lados', 'Arriba', 'Nuca', 'Barba', 'Cejas', 'Diseño', 'Máquina'];
 const FILTROS = [['todos', 'Todos'], ['fav', '★ Favoritos'], ['debe', 'Deben'], ['hora', 'Con hora'], ['nuevos', 'Nuevos'],
   ['frec', 'Frecuentes'], ['perdidos', '+30 días sin venir'], ['ocultos', 'Ocultos']];
@@ -26,6 +28,7 @@ const E = {
   q: '', per: 'semana', editNota: false, cmp: {}, avisarIG: true, cobro: null, nv: null, citaSel: null, form: {}, quitar: false, toast: null,
   filtro: 'todos', orden: 'az', swAbierto: null, editFotos: false, fotoSel: null, borrarK: null, confirmar: false, fus: null,
   gesto: false, tragar: false, deshacer: null, focoTras: null,
+  prox: null, anular: false,
 };
 const root = document.getElementById('app');
 const META = { includeMetadataChanges: true };
@@ -90,6 +93,11 @@ function identificar(x, pendientes) {
   if (conHora.length === 1 && !otroTel(conHora[0].c)) return { c: conHora[0].c, dudas: [] };
   return { c: null, dudas: pts.slice(0, 3).map((o) => o.c.id) };
 }
+// v3: precios, choques de hora y contacto.
+const precio = (serv, extras) => (SERV[serv] || SERV.basico).p + arr(extras).reduce((a, x) => a + (EXTRA[x] ? EXTRA[x].p : 0), 0);
+const choqueCon = (fecha, hora, sinId) => buscarChoque(citasDe(fecha), hora, RESERVA_MIN, sinId);
+const tieneHoraFutura = (k, sinId) => { const hoy = hoyISO(); return E.citas.some((y) => y.cl === k && y.id !== sinId && y.est === 'pendiente' && y.fecha >= hoy); };
+const contactable = (c) => !!(numWhatsApp(c.tel) || c.ig);
 const fotosDe = (k) => (Array.isArray(E.fotos[k]) ? E.fotos[k] : []);
 const ordenFoto = (f) => (typeof f.orden === 'number' ? f.orden : -(f.creado || 0));
 
@@ -165,7 +173,8 @@ function vistaHoy() {
       <div class="segl"><span>${listos} listo${listos === 1 ? '' : 's'}${no ? ` · ${no} no vino` : ''}</span><span>${quedan} por delante</span></div>`;
   }
   if (!esHoy) {
-    html += lista.length ? `<div class="list"><span class="cap">Horas del día</span>${lista.map(fila).join('')}</div>`
+    const futuro = E.dia > hoy; // en días que vienen, cada hora pendiente lleva su botón "Recordar"
+    html += lista.length ? `<div class="list"><span class="cap">Horas del día</span>${futuro ? cuentaRecordados(lista) : ''}${lista.map(futuro ? filaRecordar : fila).join('')}</div>`
       : `<div class="vacio-box"><b>Sin horas este día</b>Toca + para agregar una.</div>`;
     return html;
   }
@@ -416,16 +425,69 @@ function vistaNumeros() {
 }
 const mesAntes = (iso) => { const d = deISO(iso); d.setDate(1); d.setMonth(d.getMonth() - 1); return hoyISO(d); };
 
+/* ---------- v3: piezas de pantalla ---------- */
+// 1. Choque de horas: aviso dentro de la hoja, en vez del botón de guardar.
+function avisoChoque(f) {
+  const c = f.choque && E.citas.find((x) => x.id === f.choque);
+  if (!c) return '';
+  return `<div class="duda choque"><div class="txt">Ya tienes a <b>${esc(cli(c.cl).n)}</b> a las <b>${c.h}</b>.</div>
+    <div class="tog"><button class="on" data-a="choque-si">Agendar igual</button><button data-a="choque-no">Cambiar hora</button></div></div>`;
+}
+function textoTomadas(fecha) {
+  const hs = horasTomadas(citasDe(fecha));
+  return hs.length ? `Ya tomadas: ${hs.join(' · ')}` : 'No hay horas tomadas ese día';
+}
+// 2. Recordatorio: en días futuros, la fila de cita pendiente lleva su botón al lado (un botón no puede ir dentro de otro).
+function filaRecordar(c) {
+  if (c.est !== 'pendiente') return fila(c);
+  const lado = contactable(cli(c.cl))
+    ? `<button class="recordar ${c.recordado ? 'hecho' : ''}" data-a="recordar" data-id="${c.id}">${c.recordado ? '✓ Recordado' : 'Recordar'}</button>`
+    : '<span class="sin-contacto">sin contacto</span>';
+  return `<div class="row-rec">${fila(c)}${lado}</div>`;
+}
+function cuentaRecordados(lista) {
+  const pend = lista.filter((c) => c.est === 'pendiente' && contactable(cli(c.cl)));
+  if (!pend.length) return '';
+  return `<div class="recuento"><span>Recordados ${pend.filter((c) => c.recordado).length} de ${pend.length}</span><span class="sub">un toque por mensaje</span></div>`;
+}
+// 3. ¿Cuándo vuelve? (hoja que sale después de cobrar)
+function hojaProxima() {
+  const P = E.prox; if (!P || !E.clientes[P.cl]) { E.sheet = null; return ''; }
+  const c = cli(P.cl), sem = [14, 21, 28].map((n) => [sumarDias(P.desde, n), `En ${n / 7} semanas`]).filter(([f]) => f !== P.sug);
+  const chip = (f, t, on) => `<button class="${on ? 'on' : ''}" data-a="prox" data-v="${f}">${t}<small>${on ? '' : ' · ' + fechaCorta(f)}</small></button>`;
+  return `<div class="sh-head"><div><h3>¿Le agendas la próxima a ${esc(primerNombre(c.n))}?</h3><div class="sub">A las ${P.h}, como hoy</div></div><button class="x" data-a="cerrar" aria-label="Cerrar">✕</button></div>
+    <div class="tog prox">${chip(P.sug, `${fechaLarga(P.sug)} (sugerido)`, true)}${sem.map(([f, t]) => chip(f, t, false)).join('')}</div>
+    <button class="link" data-a="prox-no">Ahora no</button>`;
+}
+// 4. Corregir un cobro ya hecho.
+function formCorreccion(f) {
+  return `<div class="fld corr"><span class="cap gold">Corregir cobro</span>
+    <div class="segc" style="grid-template-columns:1fr 1fr">${Object.entries(SERV).map(([key, s]) => `<button class="${f.serv === key ? 'on' : ''}" data-a="co-serv" data-v="${key}">${s.n}<small>${pesos(s.p)}</small></button>`).join('')}</div>
+    <div class="tog">${Object.entries(EXTRA).map(([key, x]) => `<button class="${f.extras.includes(key) ? 'on' : ''}" data-a="co-extra" data-v="${key}">+ ${x.n} ${pesos(x.p)}</button>`).join('')}</div>
+    <div class="segc" style="grid-template-columns:repeat(3,1fr)">${Object.entries(PAGO).map(([key, n]) => `<button class="${f.pago === key ? 'on' : ''}" data-a="co-pago" data-v="${key}">${n}</button>`).join('')}</div>
+    <div class="dos"><label class="campo"><span>Total $</span><input class="inp" type="number" inputmode="numeric" min="0" step="500" data-in="co-total" value="${esc(f.total)}"></label>
+      <label class="campo"><span>Minutos</span><input class="inp" type="number" inputmode="numeric" min="1" max="600" data-in="co-min" value="${esc(f.min)}"></label></div>
+    <button class="btn" data-a="co-guardar">Guardar corrección</button><button class="link" data-a="co-cancelar">Cancelar</button></div>`;
+}
+// 5. El reloj marcó muy poco: ¿cuánto duró de verdad?
+function preguntaMinutos(seg, k) {
+  const v = k.minManual, enChip = MIN_CHIPS.includes(+v);
+  return `<div class="fld manual"><span class="cap gold">El reloj marcó ${Math.round(seg / 60)} min. ¿Cuánto duró de verdad?</span>
+    <div class="tog">${MIN_CHIPS.map((m) => `<button class="${+v === m ? 'on' : ''}" data-a="min-manual" data-v="${m}">${m} min</button>`).join('')}</div>
+    <input class="inp" type="number" inputmode="numeric" min="5" max="240" data-in="min-manual" value="${enChip || v == null ? '' : esc(v)}" placeholder="Otro: escribe los minutos" aria-label="Minutos que duró el corte"></div>`;
+}
+
 /* ---------- Hojas ---------- */
 function hoja() {
   if (!E.sheet) return '';
   let body = '';
   if (E.sheet === 'cobro') {
     const cur = enCurso(); if (!cur) { E.sheet = null; return ''; }
-    const c = cli(cur.cl), k = E.cobro;
-    const total = SERV[k.serv].p + k.extras.reduce((a, x) => a + EXTRA[x].p, 0) + (k.debe ? (c.debe || 0) : 0);
+    const c = cli(cur.cl), k = E.cobro, seg = elapsed(cur);
+    const total = precio(k.serv, k.extras) + (k.debe ? (c.debe || 0) : 0);
     body = `<div class="sh-head"><h3>Cobrar a ${esc(primerNombre(c.n))}</h3><button class="x" data-a="cerrar" aria-label="Cerrar">✕</button></div>
-      <div class="clock"><span class="pau">${ic.pausa}Reloj detenido · tiempo del corte</span><span class="t">${fmt(elapsed(cur))}</span></div>
+      <div class="clock"><span class="pau">${ic.pausa}Reloj detenido · tiempo del corte</span><span class="t">${fmt(seg)}</span></div>
+      ${seg < MIN_VALIDO * 60 ? preguntaMinutos(seg, k) : ''}
       <div class="fld"><span class="cap">Servicio</span><div class="segc" style="grid-template-columns:1fr 1fr">${Object.entries(SERV).map(([key, s]) => `<button class="${k.serv === key ? 'on' : ''}" data-a="serv" data-v="${key}">${s.n}<small>${pesos(s.p)}</small></button>`).join('')}</div></div>
       <div class="fld"><span class="cap">Extras</span><div class="tog">${Object.entries(EXTRA).map(([key, x]) => `<button class="${k.extras.includes(key) ? 'on' : ''}" data-a="extra" data-v="${key}">+ ${x.n} ${pesos(x.p)}</button>`).join('')}
         ${c.debe ? `<button class="${k.debe ? 'on' : ''}" data-a="debe">+ Lo que debía ${pesos(c.debe)}</button>` : ''}</div></div>
@@ -455,9 +517,10 @@ function hoja() {
         <button class="${f.fecha === hoy ? 'on' : ''}" data-a="n-dia" data-v="${hoy}">Hoy</button><button class="${f.fecha === sumarDias(hoy, 1) ? 'on' : ''}" data-a="n-dia" data-v="${sumarDias(hoy, 1)}">Mañana</button>
         <button class="${f.fecha > sumarDias(hoy, 1) || f.fecha < hoy ? 'on' : ''}" data-a="n-otro">Otro día</button></div>
         ${f.otro ? `<input class="inp" type="date" data-in="n-fecha" value="${f.fecha}" min="${hoy}" aria-label="Fecha">` : ''}</div>
-      <div class="fld"><span class="cap">Hora</span><input class="inp" type="time" step="900" data-in="n-hora" value="${f.hora}" aria-label="Hora"></div>
+      <div class="fld"><span class="cap">Hora</span><input class="inp" type="time" step="900" data-in="n-hora" value="${f.hora}" aria-label="Hora">
+        <span class="sub tomadas" data-tomadas>${textoTomadas(f.fecha)}</span></div>
       <div class="fld"><span class="cap">Servicio</span><div class="segc" style="grid-template-columns:1fr 1fr">${Object.entries(SERV).map(([key, s]) => `<button class="${f.serv === key ? 'on' : ''}" data-a="n-serv" data-v="${key}">${s.n}<small>${pesos(s.p)}</small></button>`).join('')}</div></div>
-      <button class="btn" data-a="guardar-nueva">Agregar</button>`;
+      ${f.choque ? avisoChoque(f) : '<button class="btn" data-a="guardar-nueva">Agregar</button>'}`;
   }
   if (E.sheet === 'cliente') {
     const f = E.form;
@@ -471,18 +534,21 @@ function hoja() {
     const c = cli(cita.cl), s = SERV[cita.serv] || SERV.basico, esHoy = cita.fecha === hoyISO(), abierta = cita.est === 'pendiente' || cita.est === 'llego';
     const f = E.form;
     body = `<div class="sh-head"><div><h3>${esc(c.n)}</h3><div class="sub">${fechaLarga(cita.fecha)} · ${cita.h} · ${s.n}</div></div><button class="x" data-a="cerrar" aria-label="Cerrar">✕</button></div>
-      ${cita.est === 'listo' ? `<div class="clock"><span>${cita.min} min · ${PAGO[cita.pago] || ''}</span><b style="color:var(--ink);font-size:20px">${pesos(cita.total)}</b></div>` : ''}
+      ${cita.est === 'listo' ? (f.corr ? formCorreccion(f) : `<div class="clock"><span>${cita.min} min${cita.minManual ? ' (a mano)' : ''} · ${PAGO[cita.pago] || ''}</span><b style="color:var(--ink);font-size:20px">${pesos(cita.total)}</b></div>
+          <button class="btn dark" data-a="co-abrir">Corregir cobro</button>`) : ''}
       ${cita.est === 'novino' ? `<div class="clock"><span>No vino</span><span>se le anotaron ${pesos(MULTA)}</span></div>` : ''}
       ${cita.est === 'llego' ? `<div class="clock"><span style="color:var(--green)">● Llegó ${cita.llego}</span><span>${cita.sinHora ? 'sin hora' : ''}</span></div>` : ''}
       ${abierta && esHoy && !enCurso() ? `<button class="btn" data-a="empezar" data-id="${cita.id}">Empezar corte</button>` : ''}
       ${abierta && f.editH ? `<div class="fld"><span class="cap">Nueva hora</span><div class="dos"><input class="inp" type="date" data-in="e-fecha" value="${f.fecha}" aria-label="Día"><input class="inp" type="time" step="900" data-in="e-hora" value="${f.hora}" aria-label="Hora"></div>
           <div class="segc" style="grid-template-columns:1fr 1fr">${Object.entries(SERV).map(([key, x]) => `<button class="${f.serv === key ? 'on' : ''}" data-a="e-serv" data-v="${key}">${x.n}</button>`).join('')}</div>
-          <button class="btn dark" data-a="guardar-hora">Guardar cambios</button></div>`
+          ${f.choque ? avisoChoque(f) : '<button class="btn dark" data-a="guardar-hora">Guardar cambios</button>'}</div>`
         : abierta ? `<button class="btn dark" data-a="cambiar-hora">Cambiar hora o servicio</button>` : ''}
       <button class="btn dark" data-a="ficha" data-k="${cita.cl}">Ver ficha de ${esc(primerNombre(c.n))}</button>
       ${abierta && esHoy ? `<button class="link" data-a="novino" data-id="${cita.id}">No vino</button>` : ''}
-      ${cita.est !== 'encurso' && cita.est !== 'listo' ? `<button class="link red" data-a="quitar">${E.quitar ? 'Toca otra vez para quitarla' : 'Quitar de la agenda'}</button>` : ''}`;
+      ${cita.est !== 'encurso' && cita.est !== 'listo' ? `<button class="link red" data-a="quitar">${E.quitar ? 'Toca otra vez para quitarla' : 'Quitar de la agenda'}</button>` : ''}
+      ${cita.est === 'listo' && !f.corr ? `<button class="link red" data-a="anular">${E.anular ? 'Toca otra vez para anular el cobro' : 'Anular cobro'}</button>` : ''}`;
   }
+  if (E.sheet === 'proxima') { body = hojaProxima(); if (!body) return ''; }
   if (E.sheet === 'portada') {
     const k = E.ficha, c = cli(k), fs = fotosDe(k);
     body = `<div class="sh-head"><h3>Foto principal</h3><button class="x" data-a="cerrar" aria-label="Cerrar">✕</button></div>
@@ -660,7 +726,7 @@ function act(a, d) {
       return; }
     case 'qr': E.qr = true; break;
     case 'cerrar-qr': E.qr = false; break;
-    case 'cerrar': E.sheet = null; E.quitar = false; break;
+    case 'cerrar': E.sheet = null; E.quitar = false; E.anular = false; E.prox = null; break;
     case 'ver': E.viewer = { k: d.k, i: +(d.i || 0) }; E.sheet = null; cargarFotos(d.k); break;
     case 'vi': E.viewer.i = +d.i; break;
     case 'cerrar-visor': E.viewer = null; break;
@@ -733,8 +799,8 @@ function act(a, d) {
       E.form.otro = E.form.fecha > sumarDias(hoyISO(), 1);
       E.sheet = 'nueva'; break; }
     case 'sug': { const c = cli(d.k); Object.assign(E.form, { nombre: c.n, tel: c.tel || '', cl: c.id }); break; }
-    case 'n-dia': E.form.fecha = d.v; E.form.otro = false; break;
-    case 'n-otro': E.form.otro = true; if (E.form.fecha <= sumarDias(hoyISO(), 1)) E.form.fecha = sumarDias(hoyISO(), 2); break;
+    case 'n-dia': E.form.fecha = d.v; E.form.otro = false; limpiarChoque(); break;
+    case 'n-otro': E.form.otro = true; if (E.form.fecha <= sumarDias(hoyISO(), 1)) E.form.fecha = sumarDias(hoyISO(), 2); limpiarChoque(); break;
     case 'n-serv': E.form.serv = d.v; break;
     case 'guardar-nueva': guardarNueva(); return;
     case 'nuevo-cliente': E.form = { nombre: '', tel: '' }; E.sheet = 'cliente'; break;
@@ -745,10 +811,31 @@ function act(a, d) {
       if (!ya) cambiar('clientes', id, { n, tel: E.form.tel.trim(), corte: [], vis: 0, creado: Date.now() });
       else { if (ya.oculto) cambiar('clientes', id, { oculto: false }); avisa(`${ya.n} ya estaba anotado`, 'Te muestro su ficha'); }
       E.sheet = null; E.from = 'clientes'; E.ficha = id; E.screen = 'ficha'; break; }
-    case 'cita': E.citaSel = d.id; E.sheet = 'cita'; E.quitar = false; E.form = {}; break;
+    case 'cita': E.citaSel = d.id; E.sheet = 'cita'; E.quitar = false; E.anular = false; E.form = {}; break;
     case 'cambiar-hora': { const c = E.citas.find((x) => x.id === E.citaSel); E.form = { editH: true, fecha: c.fecha, hora: c.h, serv: c.serv || 'basico' }; break; }
     case 'e-serv': E.form.serv = d.v; break;
-    case 'guardar-hora': cambiar('citas', E.citaSel, { fecha: E.form.fecha, h: E.form.hora, serv: E.form.serv }); E.sheet = null; avisa('Hora cambiada', `${fechaLarga(E.form.fecha)} · ${E.form.hora}`); return;
+    case 'guardar-hora': guardarHora(); return;
+    /* v3 */
+    case 'choque-si': { const f = E.form; if (f.choque) f.aunqueChoque = true; f.choque = null; if (E.sheet === 'nueva') guardarNueva(); else guardarHora(); return; }
+    case 'choque-no': E.form.choque = null; E.focoTras = E.sheet === 'nueva' ? '[data-in="n-hora"]' : '[data-in="e-hora"]'; break;
+    case 'recordar': recordar(d.id); break;
+    case 'prox': {
+      const P = E.prox; if (!P) break;
+      const c = cli(P.cl);
+      E.form = { nombre: c.n, tel: c.tel || '', cl: P.cl, fecha: d.v, hora: P.h, serv: P.serv || 'basico', otro: d.v > sumarDias(hoyISO(), 1) };
+      E.prox = null; E.sheet = 'nueva'; break; }
+    case 'prox-no': E.prox = null; E.sheet = null; break;
+    case 'co-abrir': {
+      const c = E.citas.find((x) => x.id === E.citaSel); if (!c) break;
+      E.form = { corr: true, serv: c.serv || 'basico', extras: arr(c.extras).slice(), pago: c.pago || 'efectivo', total: c.total ?? precio(c.serv, c.extras), min: c.min ?? '' };
+      E.anular = false; break; }
+    case 'co-serv': E.form.serv = d.v; E.form.total = precio(E.form.serv, E.form.extras); break;
+    case 'co-extra': { const e = E.form.extras, i = e.indexOf(d.v); i < 0 ? e.push(d.v) : e.splice(i, 1); E.form.total = precio(E.form.serv, e); break; }
+    case 'co-pago': E.form.pago = d.v; break;
+    case 'co-cancelar': E.form = {}; break;
+    case 'co-guardar': guardarCorreccion(); return;
+    case 'anular': if (!E.anular) { E.anular = true; break; } E.anular = false; anularCobro(E.citaSel); return;
+    case 'min-manual': if (E.cobro) E.cobro.minManual = +d.v; break;
     case 'quitar': {
       if (!E.quitar) { E.quitar = true; break; }
       setDoc(ref('citas', E.citaSel), { est: 'quitada' }, { merge: true }).catch(fallo);
@@ -767,6 +854,8 @@ function guardarNueva() {
   const f = E.form, n = capitalizar(f.nombre);
   if (!n) { avisa('Falta el nombre', 'Escribe a quién le agendas', true); return; }
   if (!/^\d{2}:\d{2}$/.test(f.hora || '')) { avisa('Falta la hora', 'Elige a qué hora viene', true); return; }
+  const ch = f.aunqueChoque ? null : choqueCon(f.fecha, f.hora, null);
+  if (ch) { f.choque = ch.id; E.forzar = true; render(); return; } // primero avisa; guarda solo con "Agendar igual"
   const b = writeBatch(db);
   let id = f.cl;
   if (!id) { const ya = buscarCliente(n, f.tel); if (ya) id = ya.id; }
@@ -783,11 +872,14 @@ function guardarNueva() {
 
 function confirmarCobro(cur) {
   if (!cur || !E.cobro) return;
-  const c = cli(cur.cl), k = E.cobro, seg = elapsed(cur), min = Math.max(1, Math.round(seg / 60));
-  const total = SERV[k.serv].p + k.extras.reduce((a, x) => a + EXTRA[x].p, 0) + (k.debe ? (c.debe || 0) : 0);
+  const c = cli(cur.cl), k = E.cobro, seg = elapsed(cur);
+  // Si el reloj marcó menos de MIN_VALIDO y el barbero dijo cuánto duró, vale lo que dijo.
+  const manual = seg < MIN_VALIDO * 60 ? minutosManuales(k.minManual) : null;
+  const min = manual || Math.max(1, Math.round(seg / 60)), marca = manual ? { minManual: true } : {};
+  const total = precio(k.serv, k.extras) + (k.debe ? (c.debe || 0) : 0);
   const b = writeBatch(db);
-  b.set(ref('citas', cur.id), { est: 'listo', total, pago: k.pago, serv: k.serv, extras: k.extras, min, run: { acc: seg, desde: null }, fin: Date.now() }, { merge: true });
-  b.set(ref('visitas', nuevoId('visitas')), { fecha: cur.fecha, cl: cur.cl, n: c.n, serv: k.serv, total, pago: k.pago, min, extras: k.extras, cita: cur.id });
+  b.set(ref('citas', cur.id), { est: 'listo', total, pago: k.pago, serv: k.serv, extras: k.extras, min, ...marca, run: { acc: seg, desde: null }, fin: Date.now() }, { merge: true });
+  b.set(ref('visitas', nuevoId('visitas')), { fecha: cur.fecha, cl: cur.cl, n: c.n, serv: k.serv, total, pago: k.pago, min, ...marca, extras: k.extras, cita: cur.id });
   const cambios = { vis: (c.vis || 0) + 1, ult: cur.fecha };
   if (k.debe) cambios.debe = 0;
   if (k.foto) cambios.thumb = k.thumb;
@@ -796,7 +888,92 @@ function confirmarCobro(cur) {
   b.commit().catch(fallo);
   delete E.fotos[cur.cl];
   E.sheet = null; E.cobro = null; E.screen = 'hoy'; E.dia = hoyISO();
-  avisa(`${c.n} · ${pesos(total)}`, `${min} min · ${PAGO[k.pago]}${k.foto ? ' · foto guardada' : ''}`);
+  // ¿Cuándo vuelve? Solo si no tiene ya otra hora agendada.
+  if (!tieneHoraFutura(cur.cl, cur.id)) {
+    const fechas = [...E.visitas.filter((v) => v.cl === cur.cl).map((v) => v.fecha), c.ult, cur.fecha];
+    E.prox = { cl: cur.cl, h: redondearCuarto(cur.h), serv: k.serv, sug: fechaSugerida(cur.fecha, fechas), desde: cur.fecha };
+    E.sheet = 'proxima';
+  }
+  avisa(`${c.n} · ${pesos(total)}`, `${min} min${manual ? ' (a mano)' : ''} · ${PAGO[k.pago]}${k.foto ? ' · foto guardada' : ''}`);
+}
+
+/* ---------- v3: acciones ---------- */
+// 1. Choque de horas. Cambiar el día o la hora borra el "Agendar igual" anterior.
+function limpiarChoque() { if (E.form) { delete E.form.aunqueChoque; E.form.choque = null; } }
+function guardarHora() {
+  const f = E.form, id = E.citaSel, cita = E.citas.find((x) => x.id === id);
+  if (!cita) { E.sheet = null; return; }
+  if (!/^\d{2}:\d{2}$/.test(f.hora || '')) { avisa('Falta la hora', 'Elige a qué hora viene', true); return; }
+  const ch = f.aunqueChoque ? null : choqueCon(f.fecha, f.hora, id);
+  if (ch) { f.choque = ch.id; E.forzar = true; render(); return; }
+  const datos = { fecha: f.fecha, h: f.hora, serv: f.serv };
+  if (cita.recordado && (cita.fecha !== f.fecha || cita.h !== f.hora)) datos.recordado = null; // el recordatorio era para la hora vieja
+  cambiar('citas', id, datos);
+  E.sheet = null; avisa('Hora cambiada', `${fechaLarga(f.fecha)} · ${f.hora}`);
+}
+
+// 2. Recordatorio. window.open tiene que ir dentro del toque o Safari lo bloquea.
+function recordar(id) {
+  const cita = E.citas.find((x) => x.id === id); if (!cita) return;
+  const c = cli(cita.cl), msg = mensajeRecordatorio(c.n, cita.fecha, cita.h, hoyISO()), w = numWhatsApp(c.tel);
+  if (w) window.open(`https://wa.me/${w}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener');
+  else if (c.ig) {
+    if (navigator.clipboard) navigator.clipboard.writeText(msg).catch(() => {});
+    window.open(`https://instagram.com/${encodeURIComponent(c.ig)}`, '_blank', 'noopener');
+    avisa('Mensaje copiado', `Pégalo en el chat de @${c.ig}`);
+  } else return;
+  cambiar('citas', id, { recordado: true });
+}
+
+// 4. Corregir o anular un cobro. La visita se busca por su cita; si no hay señal, se usa la copia local.
+async function visitasDeCita(id) {
+  try {
+    const s = await getDocs(query(R('visitas'), where('cita', '==', id)));
+    return s.docs.map((d) => ({ ref: d.ref, datos: d.data() }));
+  } catch (e) {
+    console.error('visitas de la cita', e);
+    return E.visitas.filter((v) => v.cita === id).map(({ id: vid, ...datos }) => ({ ref: ref('visitas', vid), datos }));
+  }
+}
+async function guardarCorreccion() {
+  const id = E.citaSel, f = E.form, cita = E.citas.find((x) => x.id === id);
+  if (!cita || cita.est !== 'listo') return;
+  const total = Math.round(Number(f.total)), min = Math.round(Number(f.min));
+  if (String(f.total ?? '').trim() === '' || !Number.isFinite(total) || total < 0) { avisa('Revisa el total', 'Escribe cuánto cobraste', true); return; }
+  if (!Number.isFinite(min) || min < 1 || min > 600) { avisa('Revisa los minutos', 'Escribe cuánto duró el corte', true); return; }
+  const datos = { total, serv: f.serv, extras: f.extras.slice(), pago: f.pago, min };
+  cambiar('citas', id, datos); // no toca la deuda ni las visitas del cliente
+  E.sheet = null; E.form = {};
+  avisa('Cobro corregido', `${pesos(total)} · ${PAGO[f.pago]} · ${min} min`);
+  const vs = await visitasDeCita(id);
+  const L = lotes(); vs.forEach((v) => L('set', v.ref, datos, { merge: true }));
+  L.fin().catch(fallo);
+}
+async function anularCobro(id) {
+  const cita = E.citas.find((x) => x.id === id); if (!cita || cita.est !== 'listo') return;
+  const k = cita.cl, c = cli(k), visAntes = c.vis || 0;
+  E.sheet = null;
+  const vs = await visitasDeCita(id);
+  // Copia para "Deshacer". La foto del corte no se toca.
+  const copia = { est: 'listo', total: cita.total ?? null, pago: cita.pago ?? null, min: cita.min ?? null, minManual: cita.minManual ?? null };
+  const vacia = { est: 'llego', total: null, pago: null, min: null, minManual: null };
+  const L = lotes();
+  vs.forEach((v) => L('delete', v.ref));
+  L('set', ref('citas', id), vacia, { merge: true });
+  L('set', ref('clientes', k), { vis: Math.max(0, visAntes - 1) }, { merge: true });
+  L.fin().catch(fallo);
+  Object.assign(cita, vacia);
+  if (E.clientes[k]) E.clientes[k].vis = Math.max(0, visAntes - 1);
+  avisa('Cobro anulado', `${primerNombre(c.n)} vuelve a "Llegó". La foto se queda.`, false, () => {
+    const D = lotes();
+    vs.forEach((v) => D('set', v.ref, v.datos));
+    D('set', ref('citas', id), copia, { merge: true });
+    D('set', ref('clientes', k), { vis: visAntes }, { merge: true });
+    D.fin().catch(fallo);
+    const ct = E.citas.find((x) => x.id === id); if (ct) Object.assign(ct, copia);
+    if (E.clientes[k]) E.clientes[k].vis = visAntes;
+    E.forzar = true; render();
+  });
 }
 
 async function fotoElegida(tipo, file) {
@@ -997,6 +1174,12 @@ root.addEventListener('input', (e) => {
   if (k === 'f-notas') f.notas = t.value;
   if (k === 'f-k' || k === 'f-v') { const i = +t.dataset.i; if (f.corte[i]) f.corte[i][k === 'f-k' ? 'k' : 'v'] = t.value; }
   if (k === 'fus-q' && E.fus) { E.fus.q = t.value; const l = root.querySelector('[data-fus]'); if (l) l.innerHTML = listaFusion(); }
+  /* v3 */
+  if (k === 'n-fecha') { const s = root.querySelector('[data-tomadas]'); if (s) s.textContent = textoTomadas(f.fecha); }
+  if (['n-fecha', 'n-hora', 'e-fecha', 'e-hora'].includes(k)) { delete f.aunqueChoque; if (f.choque) { f.choque = null; pedirRender(); } }
+  if (k === 'co-total') f.total = t.value;
+  if (k === 'co-min') f.min = t.value;
+  if (k === 'min-manual' && E.cobro) E.cobro.minManual = t.value;
 });
 
 /* ---------- Gestos ---------- */
@@ -1088,7 +1271,8 @@ root.addEventListener('change', (e) => {
 setInterval(() => {
   if (E.fase !== 'app') return;
   const cur = enCurso();
-  if (E.dia !== hoyISO() && E.diaVisto === hoyISO() && E.screen === 'hoy') { E.dia = hoyISO(); pedirRender(); }
+  // Pasó la medianoche mirando el día que terminó: salta al día nuevo. Si estaba mirando otro día, no lo mueve.
+  if (E.diaVisto && E.diaVisto !== hoyISO() && E.dia === E.diaVisto && E.screen === 'hoy') { E.dia = hoyISO(); pedirRender(); }
   E.diaVisto = hoyISO();
   if (!cur || !corriendo(cur)) return;
   const e = elapsed(cur);

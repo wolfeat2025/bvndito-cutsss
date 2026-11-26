@@ -147,6 +147,9 @@ const foto = (p, n) => p.screenshot({ path: path.join(FOTOS, n + '.png') });
     await foto(bar, '07-cobro');
     await toca(bar, '[data-a="confirmar"]');
     ok('Barbero: la caja suma el corte', await ver(bar, '10.000'));
+    // v3: como Diego no tiene otra hora, sale "¿Le agendas la próxima?". Aquí se cierra con "Ahora no".
+    ok('Barbero: pregunta cuándo vuelve Diego', await ver(bar, 'próxima a Diego'));
+    await toca(bar, '[data-a="prox-no"]');
     await bar.waitForTimeout(600);
     await foto(bar, '08-cobrado');
 
