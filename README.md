@@ -76,6 +76,18 @@ Novedades:
   escrito). Así ese corte sí cuenta en *Mis números*.
 - Código: las reglas nuevas de agenda están aparte en `js/agenda.js` (solo cálculos, sin pantalla).
 
+## Versión 4 (27 nov)
+
+En el iPhone, cerrar y abrir la app hasta que *Mis números* diga **v4 · 27 nov**. No cambia las reglas de Firestore.
+
+- **Precios editables**: *Mis números → Ajustes → Precios*. Básico, completo, diseño, cejas y la multa de
+  "No vino". Se guardan en `barberias/<código>/config/precios`; si no hay nada guardado valen los de siempre
+  (10.000 / 15.000 / 2.000 / 2.000 / 4.000). Los cortes ya cobrados no cambian: cada visita guarda su total.
+- **Descargar respaldo**: *Mis números → Ajustes → Descargar respaldo*. Dos planillas CSV (se abren en Excel
+  o Google Sheets): *Cortes* (todo el historial, no solo los últimos meses) y *Clientes* (fichas). En iPhone
+  abre "Compartir" para guardarlo en Archivos o mandarlo por WhatsApp; en Android/PC se descarga.
+- Código: cálculos de precios y planillas aparte en `js/ajustes.js` (sin Firebase ni pantalla).
+
 ## Lo que esta versión de prueba NO hace todavía
 
 - El bot de Instagram no está conectado: las horas se agregan con el botón +, y el aviso de "No vino" se copia para pegarlo a mano.

@@ -4,16 +4,23 @@ import { firebaseConfig } from './config.js';
 import { iniciar, entrar, db, doc, collection, onSnapshot, setDoc, deleteDoc, query, where, getDocs, writeBatch, arrayUnion } from './db.js';
 import { hoyISO, hhmm, sumarDias, lunesDe, deISO, fechaCorta, fechaLarga, normal, tel8, capitalizar, primerNombre, esc, pesos, idAzar, leerLocal, guardarLocal, comprimir, igLimpio, numWhatsApp, parecido, EMU, CONFIG_EMU } from './comun.js';
 import { buscarChoque, horasTomadas, fechaSugerida, redondearCuarto, mensajeRecordatorio, minutosManuales } from './agenda.js';
+import { PRECIOS_BASE, preciosValidos, revisarFormPrecios, csvCortes, csvClientes } from './ajustes.js';
 
 /* ---------- Negocio ---------- */
-const SERV = { basico: { n: 'Básico', p: 10000 }, completo: { n: 'Completo', p: 15000 } };
-const EXTRA = { diseno: { n: 'Diseño', p: 2000 }, cejas: { n: 'Cejas', p: 2000 } };
+// Los precios los puede cambiar el barbero (Mis números → Precios); estos son los de partida.
+const SERV = { basico: { n: 'Básico', p: PRECIOS_BASE.basico }, completo: { n: 'Completo', p: PRECIOS_BASE.completo } };
+const EXTRA = { diseno: { n: 'Diseño', p: PRECIOS_BASE.diseno }, cejas: { n: 'Cejas', p: PRECIOS_BASE.cejas } };
 const PAGO = { efectivo: 'Efectivo', transferencia: 'Transferencia', tarjeta: 'Tarjeta' };
-const MULTA = 4000;
+let MULTA = PRECIOS_BASE.multa;
+function aplicarPrecios(datos) {
+  const p = preciosValidos(datos);
+  SERV.basico.p = p.basico; SERV.completo.p = p.completo; EXTRA.diseno.p = p.diseno; EXTRA.cejas.p = p.cejas; MULTA = p.multa;
+}
+const preciosActuales = () => ({ basico: SERV.basico.p, completo: SERV.completo.p, diseno: EXTRA.diseno.p, cejas: EXTRA.cejas.p, multa: MULTA });
 const RESERVA_MIN = 60;
 const MIN_VALIDO = 5;
 const codigoOk = (c) => typeof c === 'string' && /^[A-Za-z0-9]{24,64}$/.test(c);
-const VERSION_APP = 'v3 · 26 nov';
+const VERSION_APP = 'v4 · 27 nov';
 const MIN_CHIPS = [20, 30, 40, 50, 60];
 const PARTES = ['Lados', 'Arriba', 'Nuca', 'Barba', 'Cejas', 'Diseño', 'Máquina'];
 const FILTROS = [['todos', 'Todos'], ['fav', '★ Favoritos'], ['debe', 'Deben'], ['hora', 'Con hora'], ['nuevos', 'Nuevos'],
@@ -122,6 +129,7 @@ const ic = {
   rayo: S('<path d="M13 2.5L5 13.5h6l-1 8 8-11h-6z"/>'),
   reloj: S('<path d="M7 3h10M7 21h10M8 3c0 5 8 5 8 9s-8 4-8 9M16 3c0 5-8 5-8 9s8 4 8 9"/>'),
   moneda: S('<circle cx="12" cy="12" r="8.5"/><path d="M14.5 9.2c-.4-.9-1.4-1.4-2.5-1.4-1.5 0-2.5.8-2.5 1.9 0 2.6 5 1.4 5 4.1 0 1.1-1 1.9-2.5 1.9-1.2 0-2.2-.5-2.6-1.5M12 6.5v1.3M12 16.2v1.3"/>'),
+  bajar: S('<path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19.5h14"/>'),
   tijera: S('<circle cx="6" cy="7" r="2.6"/><circle cx="6" cy="17" r="2.6"/><path d="M8.2 8.4L20 17.5M8.2 15.6L20 6.5"/>'),
   ig: S('<rect x="3.5" y="3.5" width="17" height="17" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.2" cy="6.8" r=".8" fill="currentColor"/>'),
   wa: S('<path d="M4 20l1.3-3.9A8 8 0 1 1 8 18.8z"/><path d="M9.2 9.3c.3 2.3 2.2 4.3 4.6 4.8l1-1.1 1.7.8-.3 1.3c-3.6.4-7.2-3.1-7.1-6.9l1.3-.3.8 1.7z"/>'),
@@ -384,7 +392,14 @@ function vistaFicha() {
 }
 
 /* ---------- Mis números ---------- */
+// Abajo de los números van siempre los ajustes (precios y respaldo), haya cortes o no.
 function vistaNumeros() {
+  const P = preciosActuales();
+  return cuerpoNumeros() + `<div class="list ajustes"><span class="cap">Ajustes</span>
+    <button class="row aj" data-a="precios"><span>${ic.moneda}</span><span><b>Precios</b><span class="sub">Básico ${pesos(P.basico)} · Completo ${pesos(P.completo)}</span></span><span>Cambiar ›</span></button>
+    <button class="row aj" data-a="respaldo"><span>${ic.bajar}</span><span><b>Descargar respaldo</b><span class="sub">Tus cortes y clientes en planilla (Excel)</span></span><span>›</span></button></div>`;
+}
+function cuerpoNumeros() {
   const hoy = hoyISO(), sem = E.per === 'semana';
   const desde = sem ? lunesDe(hoy) : hoy.slice(0, 8) + '01';
   const antes = sem ? sumarDias(desde, -7) : mesAntes(desde);
@@ -475,6 +490,70 @@ function preguntaMinutos(seg, k) {
   return `<div class="fld manual"><span class="cap gold">El reloj marcó ${Math.round(seg / 60)} min. ¿Cuánto duró de verdad?</span>
     <div class="tog">${MIN_CHIPS.map((m) => `<button class="${+v === m ? 'on' : ''}" data-a="min-manual" data-v="${m}">${m} min</button>`).join('')}</div>
     <input class="inp" type="number" inputmode="numeric" min="5" max="240" data-in="min-manual" value="${enChip || v == null ? '' : esc(v)}" placeholder="Otro: escribe los minutos" aria-label="Minutos que duró el corte"></div>`;
+}
+
+/* ---------- v4: precios y respaldo ---------- */
+const CAMPOS_PRECIO = [['basico', 'Corte básico'], ['completo', 'Corte completo'], ['diseno', 'Extra: diseño'], ['cejas', 'Extra: cejas'], ['multa', 'Multa si no viene']];
+function hojaPrecios() {
+  const f = E.form;
+  return `<div class="sh-head"><div><h3>Tus precios</h3><div class="sub">Los cortes ya cobrados no cambian.</div></div><button class="x" data-a="cerrar" aria-label="Cerrar">✕</button></div>
+    <div class="precios">${CAMPOS_PRECIO.map(([k, t]) => `<label class="campo ${f.mal === k ? 'mal' : ''}"><span>${t}</span><span class="peso"><b>$</b><input class="inp" type="text" inputmode="numeric" data-in="pr-${k}" value="${esc(f[k])}" autocomplete="off" aria-label="${t} en pesos"></span></label>`).join('')}</div>
+    <button class="btn" data-a="guardar-precios">Guardar precios</button>
+    <button class="link" data-a="precios-base">Volver a los de siempre</button>`;
+}
+function hojaRespaldo() {
+  const R2 = E.respaldo || {};
+  if (R2.estado === 'error') return `<div class="sh-head"><h3>Descargar respaldo</h3><button class="x" data-a="cerrar" aria-label="Cerrar">✕</button></div>
+    <p class="centro">No se pudieron leer tus cortes. Revisa la señal e inténtalo de nuevo.</p><button class="btn dark" data-a="respaldo">Reintentar</button>`;
+  const listo = R2.estado === 'listo';
+  const opc = (k, t, n, txt) => `<button class="opcion" data-a="bajar" data-v="${k}" ${listo ? '' : 'disabled'}><b>${ic.bajar} ${t}${listo ? ` · ${n}` : ''}</b><span>${txt}</span></button>`;
+  return `<div class="sh-head"><div><h3>Descargar respaldo</h3><div class="sub">${listo ? 'Elige qué guardar. Se abre en Excel o Google Sheets.' : 'Juntando tus datos…'}</div></div><button class="x" data-a="cerrar" aria-label="Cerrar">✕</button></div>
+    ${opc('cortes', 'Cortes', listo ? `${R2.nCortes} en total` : '', 'Fecha, cliente, servicio, pago, total y minutos de cada corte cobrado.')}
+    ${opc('clientes', 'Clientes', listo ? `${R2.nClientes} fichas` : '', 'Nombre, teléfono, Instagram, cuántos cortes, lo que debe y su corte.')}
+    <p class="sub centro">Guárdalo en Archivos, Drive o mándatelo por WhatsApp. Hazlo una vez al mes.</p>`;
+}
+async function prepararRespaldo() {
+  E.respaldo = { estado: 'cargando' };
+  try {
+    // Todos los cortes, no solo los de los últimos meses que usa la pantalla.
+    const s = await getDocs(R('visitas'));
+    const visitas = s.docs.map((d) => d.data());
+    if (E.sheet !== 'respaldo') return;
+    E.respaldo = { estado: 'listo', nCortes: visitas.length, nClientes: Object.keys(E.clientes).length,
+      cortes: csvCortes(visitas, E.clientes), clientes: csvClientes(E.clientes) };
+  } catch (e) { console.error('respaldo', e); E.respaldo = { estado: 'error' }; }
+  E.forzar = true; render();
+}
+// En iPhone se usa "Compartir" (deja guardar en Archivos o mandar por WhatsApp); en el resto, descarga normal.
+// Va directo desde el toque del botón: Safari no deja compartir si antes hubo que esperar a la red.
+function bajarArchivo(tipo) {
+  const R2 = E.respaldo; if (!R2 || R2.estado !== 'listo') return;
+  const nombre = `bvndito-${tipo}-${hoyISO()}.csv`, blob = new Blob([R2[tipo]], { type: 'text/csv;charset=utf-8' });
+  const iphone = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const descargar = () => {
+    const url = URL.createObjectURL(blob), a = document.createElement('a');
+    a.href = url; a.download = nombre; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+    avisa('Respaldo descargado', nombre);
+  };
+  let file = null;
+  try { file = new File([blob], nombre, { type: 'text/csv' }); } catch (e) { file = null; }
+  if (iphone && file && navigator.canShare && navigator.canShare({ files: [file] })) {
+    navigator.share({ files: [file], title: nombre }).then(() => avisa('Respaldo listo', nombre))
+      .catch((e) => { if (e && e.name !== 'AbortError') descargar(); });
+  } else descargar();
+}
+function guardarPrecios() {
+  const r = revisarFormPrecios(E.form);
+  if (r.error) {
+    E.form.mal = r.error; E.focoTras = `[data-in="pr-${r.error}"]`;
+    const t = (CAMPOS_PRECIO.find(([k]) => k === r.error) || [])[1] || 'Un precio';
+    avisa(`Revisa: ${t}`, r.error === 'basico' || r.error === 'completo' ? 'Escribe un monto mayor a $0' : 'Escribe solo el monto, ej: 12000', true);
+    E.forzar = true; render(); return;
+  }
+  aplicarPrecios(r.precios); // se ve al tiro, aunque no haya señal
+  setDoc(ref('config', 'precios'), { ...r.precios, cambiado: Date.now() }).catch(fallo);
+  E.sheet = null; E.form = {}; avisa('Precios guardados', `Básico ${pesos(r.precios.basico)} · Completo ${pesos(r.precios.completo)}`);
 }
 
 /* ---------- Hojas ---------- */
@@ -577,6 +656,8 @@ function hoja() {
         <span>Se borran su ficha, fotos, horas${nc ? ` (tiene ${nc} agendada${nc === 1 ? '' : 's'})` : ''} y cortes. Mis números baja. No se puede deshacer.</span></button>
       <button class="link" data-a="cerrar">Cancelar</button>`;
   }
+  if (E.sheet === 'precios') body = hojaPrecios();
+  if (E.sheet === 'respaldo') body = hojaRespaldo();
   if (E.sheet === 'fusion') {
     const F = E.fus, de = cli(F.de);
     if (!E.clientes[F.de]) { E.sheet = null; return ''; }
@@ -845,6 +926,12 @@ function act(a, d) {
       if (!codigoOk(b)) { avisa('Ese link no sirve', 'Copia el link completo que te mandó Fabián', true); return; }
       guardarLocal('bv_llave', b); location.href = location.pathname + '?b=' + b + (EMU ? '&emu=1' : ''); return; }
     case 'recargar': location.reload(); return;
+    /* v4 */
+    case 'precios': { const P = preciosActuales(); E.form = {}; Object.keys(P).forEach((k) => { E.form[k] = String(P[k]); }); E.sheet = 'precios'; break; }
+    case 'precios-base': E.form = {}; Object.keys(PRECIOS_BASE).forEach((k) => { E.form[k] = String(PRECIOS_BASE[k]); }); break;
+    case 'guardar-precios': guardarPrecios(); return;
+    case 'respaldo': E.sheet = 'respaldo'; prepararRespaldo(); break;
+    case 'bajar': bajarArchivo(d.v); return;
     default: return;
   }
   E.forzar = true; render();
@@ -1180,6 +1267,8 @@ root.addEventListener('input', (e) => {
   if (k === 'co-total') f.total = t.value;
   if (k === 'co-min') f.min = t.value;
   if (k === 'min-manual' && E.cobro) E.cobro.minManual = t.value;
+  /* v4 */
+  if (k.startsWith('pr-')) { f[k.slice(3)] = t.value; if (f.mal === k.slice(3)) { f.mal = null; t.closest('.campo').classList.remove('mal'); } }
 });
 
 /* ---------- Gestos ---------- */
@@ -1350,6 +1439,9 @@ function oirDatos() {
     if (s.exists()) { const p = s.data().p; if (p && p !== E.p) { E.p = p; unirse(); } }
     else if (!s.metadata.fromCache && !E.creando) { E.creando = true; setDoc(s.ref, { p: idAzar(20), creado: Date.now() }).catch(fallo); }
   }, (e) => console.error('config', e));
+  onSnapshot(doc(db, 'barberias', E.b, 'config', 'precios'), (s) => {
+    aplicarPrecios(s.exists() ? s.data() : null); pedirRender();
+  }, (e) => console.error('precios', e));
   const listo = () => {
     if (E.fase === 'cargando' && E.cargado.clientes && E.cargado.citas) E.fase = 'app';
     procesarLlegadas(); pedirRender();

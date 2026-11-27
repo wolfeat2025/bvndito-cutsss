@@ -179,9 +179,31 @@ const foto = (p, n) => p.screenshot({ path: path.join(FOTOS, n + '.png') });
     ok('Mis números: cuenta el corte y deja fuera el tiempo de 1 min', await ver(bar, 'cortes esta semana') && await ver(bar, 'Aún no hay tiempos'));
     await foto(bar, '11-numeros');
 
+    // 10b. v4: cambiar precios
+    await toca(bar, '[data-a="precios"]');
+    await bar.fill('[data-in="pr-basico"]', 'abc');
+    await toca(bar, '[data-a="guardar-precios"]');
+    ok('Precios: no deja guardar un monto que no es número', await bar.locator('.campo.mal [data-in="pr-basico"]').count() === 1);
+    await bar.fill('[data-in="pr-basico"]', '12.000');
+    await toca(bar, '[data-a="guardar-precios"]');
+    ok('Precios: guarda el básico en $12.000', await ver(bar, 'Básico $12.000'));
+    await foto(bar, '11b-precios');
+
+    // 10c. v4: descargar respaldo (en el navegador de prueba no hay "Compartir": baja el archivo)
+    await toca(bar, '[data-a="respaldo"]');
+    ok('Respaldo: cuenta los cortes', await ver(bar, '1 en total'));
+    const [bajada] = await Promise.all([bar.waitForEvent('download', { timeout: 10000 }), toca(bar, '[data-a="bajar"][data-v="cortes"]')]);
+    const texto = fs.readFileSync(await bajada.path(), 'utf8');
+    ok('Respaldo: la planilla de cortes trae a Diego', bajada.suggestedFilename().startsWith('bvndito-cortes-') && texto.includes('Fecha;Cliente') && texto.includes('Diego'), texto.slice(0, 200));
+    await foto(bar, '11c-respaldo');
+    await toca(bar, '.sheet [data-a="cerrar"]');
+
     // 11. Al recargar, todo sigue ahí
     await bar.reload();
     ok('Barbero: después de recargar sigue la caja', await ver(bar, '10.000', 15000));
+    await toca(bar, '[data-a="tab"][data-v="numeros"]');
+    ok('Precios: el nuevo precio sigue después de recargar', await ver(bar, 'Básico $12.000'));
+    await toca(bar, '[data-a="tab"][data-v="hoy"]');
 
     // 12. Otra copia del barbero (por ejemplo Safari + ícono) no duplica llegadas
     const bar2 = await celular('barbero2');
