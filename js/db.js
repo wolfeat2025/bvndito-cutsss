@@ -5,10 +5,10 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.14.1/fireba
 import { getAuth, onAuthStateChanged, signInAnonymously, connectAuthEmulator } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager, connectFirestoreEmulator,
-  doc, collection, onSnapshot, setDoc, deleteDoc, query, where, getDocs, writeBatch, arrayUnion, serverTimestamp, addDoc, runTransaction,
+  doc, collection, onSnapshot, setDoc, deleteDoc, query, where, getDocs, writeBatch, arrayUnion, serverTimestamp, addDoc, runTransaction, increment,
 } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
 
-export { doc, collection, onSnapshot, setDoc, deleteDoc, query, where, getDocs, writeBatch, arrayUnion, serverTimestamp, addDoc, runTransaction };
+export { doc, collection, onSnapshot, setDoc, deleteDoc, query, where, getDocs, writeBatch, arrayUnion, serverTimestamp, addDoc, runTransaction, increment };
 export let db = null;
 let auth = null;
 

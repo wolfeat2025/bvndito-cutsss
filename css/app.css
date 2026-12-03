@@ -416,3 +416,29 @@ textarea.inp { resize: vertical; min-height: 76px; line-height: 1.4; }
 .campo.mal > span:first-child { color: var(--red); }
 .opcion b svg { width: 17px; height: 17px; vertical-align: -3px; color: var(--gold); }
 .opcion:disabled { opacity: .45; }
+
+/* ---------- v5: Instagram automático, horario y bloqueos ---------- */
+.igb { display: inline-flex; width: 14px; height: 14px; margin-right: 5px; vertical-align: -2px; color: var(--gold); }
+.igb svg, .avig .cap svg, .clock span svg { width: 14px; height: 14px; }
+.avig .cap { display: flex; align-items: center; gap: 6px; }
+.avig.urge { border-color: rgba(255,90,79,.45); background: rgba(255,90,79,.07); }
+.avig.urge .cap { color: var(--red); }
+.tog a { padding: 9px 13px; border-radius: 999px; border: 1px solid #2c2c2c; font-size: 13.5px; color: var(--muted); text-decoration: none; }
+.duda .tog a.on { background: var(--gold-grad); color: #1a1205; border-color: transparent; font-weight: 700; }
+.clock span svg { vertical-align: -2px; margin-right: 5px; color: var(--gold); }
+.clock .nota-cita { color: var(--ink); font-weight: 600; text-align: right; }
+.row.bloq { color: var(--muted); font-weight: 400; }
+.row.bloq svg, .aviso.bloq b svg, .link svg { width: 15px; height: 15px; vertical-align: -2px; margin-right: 5px; }
+.link svg { margin-right: 3px; }
+.hdias { display: grid; gap: 8px; }
+.hdia { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border-radius: 14px; background: #0c0c0c; min-height: 56px; }
+.hdia.mal { outline: 1.5px solid var(--red); }
+.hnom { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 14.5px; color: var(--muted); }
+.hnom.on { color: var(--ink); }
+.hnom .sw { transform: scale(.85); }
+.hhoras { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
+.hhoras .inp { width: 96px; padding: 9px 8px; text-align: center; }
+.ig-error { margin: 0; padding: 10px 12px; border-radius: 12px; background: var(--red-bg); color: var(--red); font-size: 13.5px; }
+.ig-como { font-size: 13.5px; color: var(--muted); line-height: 1.5; }
+.mono-txt { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; word-break: break-all; }
+.campo.mal .inp { border-color: var(--red); }

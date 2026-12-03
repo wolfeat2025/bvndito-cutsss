@@ -88,7 +88,43 @@ En el iPhone, cerrar y abrir la app hasta que *Mis números* diga **v4 · 27 nov
   abre "Compartir" para guardarlo en Archivos o mandarlo por WhatsApp; en Android/PC se descarga.
 - Código: cálculos de precios y planillas aparte en `js/ajustes.js` (sin Firebase ni pantalla).
 
+## Versión 5 (3 dic) · Instagram automático
+
+**Publicar en este orden** (las reglas cambian: sin ellas no se guardan los bloqueos ni los avisos del bot):
+
+1. Reglas: `npx -y firebase-tools@latest deploy --only firestore:rules --project bvndito-cuts`
+   (o pegar `firestore.rules` en Firebase → Firestore → *Reglas* → *Publicar*).
+2. Subir a GitHub. En el iPhone, cerrar y abrir la app hasta que *Mis números* diga **v5 · 3 dic**.
+3. Bot: `npx -y firebase-tools@latest deploy --only functions --project bvndito-cuts` (plan Blaze y claves cargadas).
+   La conexión con Meta está en `INSTAGRAM-PASO-A-PASO.md` (carpeta del proyecto, fuera de este repo).
+
+En la app:
+
+- *Mis números → Ajustes → **Instagram automático***: encender o apagar, datos de transferencia, cobrar o no la multa
+  por cancelar, y conectar la cuenta pegando el token (el token queda donde la app no lo puede volver a leer).
+- ***Horario de atención***: días y horas que el bot ofrece (por defecto lunes a sábado, 11 a 20).
+- **Bloquear horas o un día**: link al final de *Hoy* en cualquier día que viene. El bot no ofrece esas horas;
+  si ya había alguien agendado, la app avisa.
+- **Avisos del bot** arriba en *Hoy*: hora nueva, cambio, cancelación, "te necesitan" (con *Abrir chat*) y errores.
+- Las horas que agendó el bot llevan el ícono de Instagram y la nota del cliente.
+
+El bot (`functions/`, Cloud Functions en el mismo proyecto de Firebase):
+
+- `instagram` recibe los mensajes de Meta (verifica la firma). `responder` espera 6 segundos por si llegan más
+  mensajes y conversa con Gemini, que usa herramientas sobre la agenda real: ver horas libres, agendar, ver sus
+  horas, cambiar, cancelar, pasar al barbero o no responder (amigos, memes, reacciones).
+- Si el barbero escribe en persona en un chat, el bot se calla ahí 6 horas; si le pasa el chat al barbero, 12 horas.
+- `conectarInstagram` revisa el token pegado en la app y activa los avisos de mensajes.
+  `mantencionDiaria` renueva el token (dura 60 días) y borra los chats de más de 30 días.
+- Datos del bot en `/bot/...`: sin reglas, solo el servidor entra. Privacidad: `privacidad.html`.
+- Claves (`firebase functions:secrets:set NOMBRE`): `GEMINI_API_KEY`, `IG_APP_SECRET` (si hay dos claves secretas,
+  separadas por coma) e `IG_VERIFY_TOKEN`.
+- Pruebas: `cd functions && npm install && npm run test:emu` (conversaciones completas con el emulador, una IA y
+  un Instagram de mentira). La app: `node pruebas/e2e.cjs`.
+
 ## Lo que esta versión de prueba NO hace todavía
 
-- El bot de Instagram no está conectado: las horas se agregan con el botón +, y el aviso de "No vino" se copia para pegarlo a mano.
+- Instagram solo deja responder hasta 24 horas después del último mensaje del cliente: el bot no escribe primero
+  (los recordatorios siguen por WhatsApp y el aviso de "No vino" se copia para pegarlo a mano).
+- Audios y fotos: el bot no los entiende; pide que escriban o le pasa el chat al barbero.
 - Las fotos se guardan comprimidas dentro de Firestore (sirve para la prueba; en producción van a Drive o Storage).

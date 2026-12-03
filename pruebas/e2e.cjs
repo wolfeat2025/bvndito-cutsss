@@ -219,6 +219,107 @@ const foto = (p, n) => p.screenshot({ path: path.join(FOTOS, n + '.png') });
     const vic = await bar.evaluate(() => window.__E.citas.filter((c) => (window.__E.clientes[c.cl] || {}).n === 'Vicente Muñoz').length);
     ok('Dos copias abiertas: Vicente aparece una sola vez', vic === 1, `aparece ${vic} veces`);
 
+    // ----- v5 -----
+    // Acceso de administrador al emulador (como el servidor del bot): para revisar lo guardado y simular al bot.
+    const EMU_DB = 'http://127.0.0.1:8080/v1/projects/demo-bvndito/databases/(default)/documents';
+    const comoAdmin = { Authorization: 'Bearer owner', 'Content-Type': 'application/json' };
+    const leerEmu = async (ruta, hasta = (r) => r.status === 200) => {
+      let r;
+      for (let i = 0; i < 20; i++) { r = await fetch(`${EMU_DB}/${ruta}`, { headers: comoAdmin }); if (hasta(r)) break; await bar.waitForTimeout(300); }
+      return r;
+    };
+    const valor = (v) => (typeof v === 'number' ? { integerValue: String(v) } : typeof v === 'boolean' ? { booleanValue: v } : { stringValue: String(v) });
+    const crearEmu = (ruta, datos) => fetch(`${EMU_DB}/${ruta}`, { method: 'PATCH', headers: comoAdmin, body: JSON.stringify({ fields: Object.fromEntries(Object.entries(datos).map(([k, v]) => [k, valor(v)])) }) });
+
+    // 13. v5: horario de atención
+    await toca(bar, '[data-a="tab"][data-v="numeros"]');
+    ok('v5: Ajustes muestra Instagram sin conectar y el horario', await ver(bar, 'Sin conectar') && await ver(bar, 'Lun a sáb 11:00–20:00'));
+    await toca(bar, '[data-a="horario"]');
+    await toca(bar, '[data-a="h-dia"][data-i="6"]'); // el sábado queda cerrado
+    await toca(bar, '[data-a="h-guardar"]');
+    ok('v5: horario guardado sin el sábado', await ver(bar, 'Lun a vie 11:00–20:00'));
+    await toca(bar, '[data-a="horario"]');
+    await bar.fill('[data-in="h-b"][data-i="1"]', '11:30');
+    await toca(bar, '[data-a="h-guardar"]');
+    ok('v5: no deja guardar un día que cierra a menos de una hora de abrir', (await bar.locator('.hdia.mal').count()) === 1);
+    await foto(bar, '12-horario');
+    await toca(bar, '[data-a="h-base"]');
+    await toca(bar, '[data-a="h-guardar"]');
+    ok('v5: vuelve al horario de siempre', await ver(bar, 'Lun a sáb 11:00–20:00'));
+    const horarioGuardado = await (await leerEmu(`barberias/${B}/config/horario`)).json();
+    ok('v5: el horario quedó guardado para el bot', (horarioGuardado.fields.dias.arrayValue.values || []).length === 7, JSON.stringify(horarioGuardado).slice(0, 200));
+
+    // 14. v5: Instagram automático (sin servidor: se prueba la hoja, el token y que nadie lo pueda leer)
+    await toca(bar, '[data-a="instagram"]');
+    ok('v5: hoja de Instagram automático', await ver(bar, 'Responder solo'));
+    await toca(bar, '[data-a="ig-activo"]');
+    ok('v5: sin conectar no se puede encender', await ver(bar, 'Primero hay que conectar'));
+    await bar.fill('[data-in="ig-transf"]', 'Banco Estado, cuenta RUT 11.111.111-1');
+    await bar.fill('[data-in="ig-token"]', 'IGAAprueba' + 'x'.repeat(40));
+    await toca(bar, '[data-a="ig-conectar"]');
+    ok('v5: al pegar el token queda "revisando"', await ver(bar, 'Revisando el token'));
+    await foto(bar, '13-instagram');
+    await toca(bar, '[data-a="ig-guardar"]');
+    ok('v5: guarda los datos de transferencia', await ver(bar, 'El bot ya tiene tus datos de transferencia'));
+    const tok = await (await leerEmu(`barberias/${B}/privado/instagram`)).json();
+    ok('v5: el token quedó guardado para el servidor', String(tok.fields && tok.fields.token && tok.fields.token.stringValue).startsWith('IGAAprueba'), JSON.stringify(tok).slice(0, 160));
+    const seguridad = await bar.evaluate(async (b) => {
+      const m = await import('/js/db.js');
+      const leer = async (...ruta) => { try { await m.getDocs(m.collection(m.db, ...ruta)); return 'leyó'; } catch (e) { return e.code || e.message; } };
+      return { privado: await leer('barberias', b, 'privado'), bot: await leer('bot') };
+    }, B);
+    ok('v5: desde la app no se puede leer el token ni las conversaciones', /permission/.test(seguridad.privado) && /permission/.test(seguridad.bot), JSON.stringify(seguridad));
+
+    // 15. v5: lo que hace el bot aparece en Hoy (se simula escribiendo como el servidor)
+    const manana = await bar.evaluate(async () => { const m = await import('/js/comun.js'); return m.sumarDias(m.hoyISO(), 1); });
+    await toca(bar, '[data-a="tab"][data-v="hoy"]');
+    await crearEmu(`barberias/${B}/clientes/igk1`, { n: 'Matías Pino', tel: '', ig: 'mati.pino', igid: '123', vis: 0, creado: Date.now(), origen: 'ig' });
+    await crearEmu(`barberias/${B}/citas/igc1`, { fecha: manana, h: '17:00', cl: 'igk1', serv: 'completo', est: 'pendiente', origen: 'ig', nota: 'Diseño en la nuca', creado: Date.now() });
+    await crearEmu(`barberias/${B}/avisos/a1`, { tipo: 'reserva', texto: 'Matías Pino agendó por Instagram: mañana a las 17:00 · Completo', fecha: manana, h: '17:00', cita: 'igc1', cl: 'igk1', ig: 'mati.pino', creado: Date.now() });
+    await crearEmu(`barberias/${B}/avisos/a2`, { tipo: 'derivado', texto: '@pedro necesita que le respondas en Instagram: quiere color', ig: 'pedro', creado: Date.now() + 1 });
+    ok('v5: el aviso de "Te necesitan" sale en Hoy', await ver(bar, 'Te necesitan en Instagram', 15000) && await ver(bar, 'quiere color'));
+    ok('v5: el aviso de hora nueva sale en Hoy', await ver(bar, 'Hora nueva por Instagram'));
+    ok('v5: "Abrir chat" lleva al chat de Instagram', (await bar.getAttribute('.avig a[href*="ig.me/m/pedro"]', 'href').catch(() => null)) === 'https://ig.me/m/pedro');
+    await foto(bar, '14-avisos-instagram');
+    await toca(bar, '.avig.urge [data-a="av-ok"]');
+    const borrado = await leerEmu(`barberias/${B}/avisos/a2`, (r) => r.status === 404);
+    ok('v5: "Listo" borra el aviso', borrado.status === 404, `status ${borrado.status}`);
+    await toca(bar, '[data-a="av-ver"]');
+    ok('v5: "Ver" lleva al día de la hora nueva, con el ícono de Instagram', await ver(bar, 'Matías Pino') && (await bar.locator('.row .igb').count()) >= 1);
+    await toca(bar, '.row:has-text("Matías Pino")');
+    ok('v5: la hora muestra que vino de Instagram y su nota', await ver(bar, 'Agendó por Instagram') && await ver(bar, 'Diseño en la nuca'));
+    await toca(bar, '.sheet [data-a="cerrar"]');
+
+    // 16. v5: bloquear horas y días
+    await toca(bar, '[data-a="bloquear"]');
+    await bar.fill('[data-in="bq-desde"]', '16:00');
+    await bar.fill('[data-in="bq-hasta"]', '15:00');
+    await toca(bar, '[data-a="bq-guardar"]');
+    ok('v5: no deja bloquear si termina antes de empezar', (await bar.locator('.campo.mal [data-in="bq-hasta"]').count()) === 1);
+    await bar.fill('[data-in="bq-hasta"]', '18:00');
+    await bar.fill('[data-in="bq-nota"]', 'dentista');
+    await toca(bar, '[data-a="bq-guardar"]');
+    ok('v5: bloqueo de unas horas, avisando que Matías ya estaba agendado', await ver(bar, 'Bloqueado de 16:00 a 18:00') && await ver(bar, 'ya tienes a Matías'));
+    ok('v5: el bloqueo se ve en el día', await ver(bar, 'Bloqueado para Instagram') && await ver(bar, 'Hasta las 18:00 · dentista'));
+    await foto(bar, '15-bloqueo');
+    await toca(bar, '.row.bloq');
+    await toca(bar, '[data-a="bloq-quitar"]');
+    ok('v5: quitar el bloqueo', await ver(bar, 'Bloqueo quitado'));
+    await toca(bar, '[data-a="bloquear"]');
+    await toca(bar, '[data-a="bq-todo"][data-v="1"]');
+    await toca(bar, '[data-a="bq-guardar"]');
+    ok('v5: día completo bloqueado', await ver(bar, 'No atiendes este día'));
+    const delDia = (r) => r.status === 200;
+    let bloqueos = { documents: [] };
+    for (let i = 0; i < 10 && !(bloqueos.documents || []).some((d) => d.fields.todoElDia && d.fields.todoElDia.booleanValue === true); i++) {
+      bloqueos = await (await leerEmu(`barberias/${B}/bloqueos`, delDia)).json(); await bar.waitForTimeout(300);
+    }
+    ok('v5: el bloqueo del día quedó guardado para el bot', (bloqueos.documents || []).some((d) => d.fields.todoElDia && d.fields.todoElDia.booleanValue === true && d.fields.fecha.stringValue === manana), JSON.stringify(bloqueos).slice(0, 200));
+    await foto(bar, '16-dia-bloqueado');
+    await toca(bar, '.aviso.bloq [data-a="bloq-ver"]');
+    await toca(bar, '[data-a="bloq-quitar"]');
+    ok('v5: desbloquear el día', !(await ver(bar, 'No atiendes este día', 1500)));
+
     for (const p of [bar, c1, c2, bar2, c5]) ok(`Sin errores de JavaScript (${p.nombre})`, p.errores.length === 0, p.errores.slice(0, 3).join(' | '));
   } catch (e) { console.error(e); fallas++; }
   for (const b of navegadores) await b.close().catch(() => {});

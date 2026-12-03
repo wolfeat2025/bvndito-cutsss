@@ -1,10 +1,11 @@
 // Bvndito Cutsss · app del barbero (semana de prueba).
 // Todo se dibuja como texto HTML desde el estado E y se vuelve a dibujar cuando cambian los datos.
 import { firebaseConfig } from './config.js';
-import { iniciar, entrar, db, doc, collection, onSnapshot, setDoc, deleteDoc, query, where, getDocs, writeBatch, arrayUnion } from './db.js';
+import { iniciar, entrar, db, doc, collection, onSnapshot, setDoc, deleteDoc, query, where, getDocs, writeBatch, arrayUnion, addDoc, increment } from './db.js';
 import { hoyISO, hhmm, sumarDias, lunesDe, deISO, fechaCorta, fechaLarga, normal, tel8, capitalizar, primerNombre, esc, pesos, idAzar, leerLocal, guardarLocal, comprimir, igLimpio, numWhatsApp, parecido, EMU, CONFIG_EMU } from './comun.js';
 import { buscarChoque, horasTomadas, fechaSugerida, redondearCuarto, mensajeRecordatorio, minutosManuales } from './agenda.js';
 import { PRECIOS_BASE, preciosValidos, revisarFormPrecios, csvCortes, csvClientes } from './ajustes.js';
+import { HORARIO_BASE, NOMBRES_DIA, ORDEN_SEMANA, horarioValido, resumenHorario, formHorario, revisarFormHorario, revisarBloqueo, bloqueosDe, todoElDia, textoBloqueo, citasDentro, haceCuanto } from './horario.js';
 
 /* ---------- Negocio ---------- */
 // Los precios los puede cambiar el barbero (Mis números → Precios); estos son los de partida.
@@ -20,7 +21,7 @@ const preciosActuales = () => ({ basico: SERV.basico.p, completo: SERV.completo.
 const RESERVA_MIN = 60;
 const MIN_VALIDO = 5;
 const codigoOk = (c) => typeof c === 'string' && /^[A-Za-z0-9]{24,64}$/.test(c);
-const VERSION_APP = 'v4 · 27 nov';
+const VERSION_APP = 'v5 · 3 dic';
 const MIN_CHIPS = [20, 30, 40, 50, 60];
 const PARTES = ['Lados', 'Arriba', 'Nuca', 'Barba', 'Cejas', 'Diseño', 'Máquina'];
 const FILTROS = [['todos', 'Todos'], ['fav', '★ Favoritos'], ['debe', 'Deben'], ['hora', 'Con hora'], ['nuevos', 'Nuevos'],
@@ -36,6 +37,8 @@ const E = {
   filtro: 'todos', orden: 'az', swAbierto: null, editFotos: false, fotoSel: null, borrarK: null, confirmar: false, fus: null,
   gesto: false, tragar: false, deshacer: null, focoTras: null,
   prox: null, anular: false,
+  // v5: horario, bloqueos y el bot de Instagram
+  horario: HORARIO_BASE.slice(), bot: {}, bloqueos: [], avisos: [], bloqSel: null, igRevisando: null,
 };
 const root = document.getElementById('app');
 const META = { includeMetadataChanges: true };
@@ -138,6 +141,8 @@ const ic = {
   estrella: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3.2l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 17l-5.4 2.9 1.1-6.1-4.5-4.2 6.1-.8z"/></svg>',
   estrella0: S('<path d="M12 3.2l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 17l-5.4 2.9 1.1-6.1-4.5-4.2 6.1-.8z"/>'),
   orden: S('<path d="M7 4v16M4 17l3 3 3-3M17 20V4M14 7l3-3 3 3"/>'),
+  candado: S('<rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/>'),
+  horario: S('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>'),
 };
 const mono = '<span class="mono"><img src="iconos/icon-192.png" alt="Bvndito Cutsss"></span>';
 
@@ -159,7 +164,35 @@ function estadoFila(c) {
   if (c.est === 'novino') return 'No vino';
   return SERV[c.serv] ? SERV[c.serv].n : '';
 }
-const fila = (c) => `<button class="row ${c.est === 'listo' ? 'done' : ''} ${c.est === 'novino' ? 'no' : ''}" data-a="cita" data-id="${c.id}"><span>${c.h}</span><span class="ell">${esc(cli(c.cl).n)}</span><span>${estadoFila(c)}</span></button>`;
+const igb = (c) => (c.origen === 'ig' ? `<i class="igb" title="Agendó por Instagram">${ic.ig}</i>` : '');
+const fila = (c) => `<button class="row ${c.est === 'listo' ? 'done' : ''} ${c.est === 'novino' ? 'no' : ''}" data-a="cita" data-id="${c.id}"><span>${c.h}</span><span class="ell">${igb(c)}${esc(cli(c.cl).n)}</span><span>${estadoFila(c)}</span></button>`;
+
+/* ---------- v5: avisos del bot y bloqueos ---------- */
+// Lo que hizo el bot de Instagram: horas nuevas, cambios, cancelaciones y chats que necesitan al barbero.
+function avisosBot() {
+  if (!E.avisos.length) return '';
+  const lista = E.avisos.slice(0, 4);
+  const caps = { reserva: 'Hora nueva por Instagram', cambio: 'Cambio de hora por Instagram', cancelacion: 'Canceló por Instagram', derivado: 'Te necesitan en Instagram', error: 'El bot no pudo responder' };
+  const cards = lista.map((a) => {
+    const abrir = a.ig ? `<a class="on" href="https://ig.me/m/${encodeURIComponent(a.ig)}" target="_blank" rel="noopener">Abrir chat</a>` : '';
+    let botones = '';
+    if (a.tipo === 'reserva' || a.tipo === 'cambio') botones = `${a.fecha ? `<button data-a="av-ver" data-id="${a.id}">Ver ${a.fecha === hoyISO() ? 'hoy' : fechaCorta(a.fecha)}</button>` : ''}<button data-a="av-ok" data-id="${a.id}">OK</button>`;
+    else if (a.tipo === 'cancelacion') botones = `${/se le anotaron/.test(a.texto || '') && a.cl && E.clientes[a.cl] ? `<button data-a="av-perdonar" data-id="${a.id}">No cobrarle</button>` : ''}<button data-a="av-ok" data-id="${a.id}">OK</button>`;
+    else botones = `${abrir}<button data-a="av-ok" data-id="${a.id}">Listo</button>`;
+    return `<div class="duda avig ${a.tipo === 'derivado' || a.tipo === 'error' ? 'urge' : ''}"><span class="cap gold">${ic.ig}${caps[a.tipo] || 'Instagram'} · ${haceCuanto(a.creado)}</span>
+      <div class="txt">${esc(a.texto || '')}</div><div class="tog">${botones}</div></div>`;
+  }).join('');
+  const mas = E.avisos.length > 1 ? `<button class="link" data-a="av-todos">${E.avisos.length > lista.length ? `Hay ${E.avisos.length - lista.length} más · ` : ''}Marcar todo como visto</button>` : '';
+  return cards + mas;
+}
+// Bloqueos del día que se está mirando (Instagram no ofrece esas horas).
+function bloqueosHoy(iso) {
+  const bs = bloqueosDe(E.bloqueos, iso), todo = bs.find((x) => x.todoElDia);
+  if (todo) return `<div class="aviso bloq"><div><b>${ic.candado}No atiendes este día</b>${todo.nota ? ` · ${esc(todo.nota)}` : ''}. Instagram no ofrece horas.</div><div class="rowbtns"><span></span><button data-a="bloq-ver" data-id="${todo.id}">Desbloquear</button></div></div>`;
+  if (!bs.length) return '';
+  return `<div class="list"><span class="cap">Bloqueado para Instagram</span>${bs.map((x) => `<button class="row bloq" data-a="bloq-ver" data-id="${x.id}"><span>${x.desde}</span><span class="ell">${ic.candado}Hasta las ${x.hasta}${x.nota ? ` · ${esc(x.nota)}` : ''}</span><span>Quitar ›</span></button>`).join('')}</div>`;
+}
+const linkBloquear = (iso) => (iso >= hoyISO() && !todoElDia(E.bloqueos, iso) ? `<button class="link" data-a="bloquear">${ic.candado} Bloquear horas de este día</button>` : '');
 
 /* ---------- Pantalla Hoy ---------- */
 function vistaHoy() {
@@ -180,14 +213,15 @@ function vistaHoy() {
     html += `<div class="segs" style="grid-template-columns:repeat(${lista.length},1fr)">${lista.map((c) => `<i class="${c.est === 'listo' ? 'ok' : c.est === 'novino' ? 'no' : c.est === 'encurso' ? 'now' : c.est === 'llego' ? 'llego' : ''}"></i>`).join('')}</div>
       <div class="segl"><span>${listos} listo${listos === 1 ? '' : 's'}${no ? ` · ${no} no vino` : ''}</span><span>${quedan} por delante</span></div>`;
   }
+  html += avisosBot() + bloqueosHoy(E.dia);
   if (!esHoy) {
     const futuro = E.dia > hoy; // en días que vienen, cada hora pendiente lleva su botón "Recordar"
     html += lista.length ? `<div class="list"><span class="cap">Horas del día</span>${futuro ? cuentaRecordados(lista) : ''}${lista.map(futuro ? filaRecordar : fila).join('')}</div>`
       : `<div class="vacio-box"><b>Sin horas este día</b>Toca + para agregar una.</div>`;
-    return html;
+    return html + linkBloquear(E.dia);
   }
   const cur = actual();
-  if (!lista.length) return html + `<div class="vacio-box"><b>Todavía no hay nadie hoy</b>Cuando un cliente escanee tu QR aparece aquí solo. Las horas agendadas se agregan con +.</div>`;
+  if (!lista.length) return html + `<div class="vacio-box"><b>Todavía no hay nadie hoy</b>Cuando un cliente escanee tu QR aparece aquí solo. Las horas agendadas se agregan con +.</div>` + linkBloquear(E.dia);
   html += dudasHoy() + tarjeta(cur);
   const prox = lista.filter((c) => c !== cur && (c.est === 'pendiente' || c.est === 'llego'));
   if (prox.length) {
@@ -199,7 +233,7 @@ function vistaHoy() {
   }
   const hechos = lista.filter((c) => c.est === 'listo' || c.est === 'novino');
   if (hechos.length) html += `<div class="list"><span class="cap">Ya pasaron</span>${hechos.map(fila).join('')}</div>`;
-  return html;
+  return html + linkBloquear(E.dia);
 }
 
 function tarjeta(cur) {
@@ -221,7 +255,8 @@ function tarjeta(cur) {
   }
   const cap = cur.est === 'llego' ? `<span class="cap gold">Llegó ${cur.llego}${cur.sinHora ? ' · sin hora' : ` · su hora ${cur.h}`}</span>` : `<span class="cap">Su hora ${cur.h} · aún no llega</span>`;
   const chips = [`<span class="chip">${s.n} · ${pesos(s.p)}</span>`, c.vis ? `<span class="chip">${c.vis + 1}ª visita</span>` : `<span class="chip gold">Primera vez</span>`,
-    cur.sinHora && cur.conHora ? '<span class="chip gold">Dice que tenía hora</span>' : '', c.prov ? '<span class="chip gold">Sin confirmar</span>' : '', c.debe ? `<span class="chip red">Debe ${pesos(c.debe)}</span>` : ''].join('');
+    cur.sinHora && cur.conHora ? '<span class="chip gold">Dice que tenía hora</span>' : '', c.prov ? '<span class="chip gold">Sin confirmar</span>' : '', c.debe ? `<span class="chip red">Debe ${pesos(c.debe)}</span>` : '',
+    cur.origen === 'ig' ? '<span class="chip">Agendó por Instagram</span>' : '', cur.nota ? `<span class="chip gold">${esc(cur.nota)}</span>` : ''].join('');
   return `<div class="metal ${cur.est === 'llego' ? 'hi' : ''} next">
     <div class="head">${cap}<button class="chev" data-a="compactar" data-id="${cur.id}" aria-label="Achicar tarjeta">${ic.up}</button></div>
     <div class="who">${thumb(cur.cl)}<div><button class="nm" data-a="ficha" data-k="${cur.cl}" style="text-align:left">${esc(c.n)}</button><div class="chips">${chips}</div></div></div>
@@ -396,6 +431,8 @@ function vistaFicha() {
 function vistaNumeros() {
   const P = preciosActuales();
   return cuerpoNumeros() + `<div class="list ajustes"><span class="cap">Ajustes</span>
+    <button class="row aj" data-a="instagram"><span>${ic.ig}</span><span><b>Instagram automático</b><span class="sub">${esc(estadoIG().corto)}</span></span><span>›</span></button>
+    <button class="row aj" data-a="horario"><span>${ic.horario}</span><span><b>Horario de atención</b><span class="sub">${esc(resumenHorario(E.horario))}</span></span><span>Cambiar ›</span></button>
     <button class="row aj" data-a="precios"><span>${ic.moneda}</span><span><b>Precios</b><span class="sub">Básico ${pesos(P.basico)} · Completo ${pesos(P.completo)}</span></span><span>Cambiar ›</span></button>
     <button class="row aj" data-a="respaldo"><span>${ic.bajar}</span><span><b>Descargar respaldo</b><span class="sub">Tus cortes y clientes en planilla (Excel)</span></span><span>›</span></button></div>`;
 }
@@ -556,6 +593,83 @@ function guardarPrecios() {
   E.sheet = null; E.form = {}; avisa('Precios guardados', `Básico ${pesos(r.precios.basico)} · Completo ${pesos(r.precios.completo)}`);
 }
 
+/* ---------- v5: horario, bloqueos e Instagram automático ---------- */
+// Estado del bot para mostrar: conectado o no, encendido o no, y el último problema si hay.
+function estadoIG() {
+  const g = E.bot.ig || {}, conectado = !!g.usuario;
+  const corto = !conectado ? 'Sin conectar' : `${E.bot.activo ? 'Encendido' : 'Apagado'} · @${g.usuario}${g.error ? ' · revisar' : ''}`;
+  return { conectado, corto, usuario: g.usuario || '', error: g.error || '' };
+}
+function hojaHorario() {
+  const f = E.form;
+  return `<div class="sh-head"><div><h3>Horario de atención</h3><div class="sub">El bot de Instagram solo ofrece horas dentro de este horario.</div></div><button class="x" data-a="cerrar" aria-label="Cerrar">✕</button></div>
+    <div class="hdias">${ORDEN_SEMANA.map((i) => { const d = f.h[i]; return `<div class="hdia ${f.mal === i ? 'mal' : ''}">
+      <button class="hnom ${d.on ? 'on' : ''}" data-a="h-dia" data-i="${i}" role="switch" aria-checked="${d.on}"><span class="sw ${d.on ? 'on' : ''}"></span>${NOMBRES_DIA[i]}</button>
+      ${d.on ? `<span class="hhoras"><input class="inp" type="time" step="900" data-in="h-a" data-i="${i}" value="${d.a}" aria-label="${NOMBRES_DIA[i]}: abre"><span>a</span><input class="inp" type="time" step="900" data-in="h-b" data-i="${i}" value="${d.b}" aria-label="${NOMBRES_DIA[i]}: cierra"></span>` : '<span class="sub">Cerrado</span>'}</div>`; }).join('')}</div>
+    <button class="btn" data-a="h-guardar">Guardar horario</button>
+    <button class="link" data-a="h-base">Volver al de siempre (lunes a sábado, 11 a 20)</button>`;
+}
+function guardarHorario() {
+  const r = revisarFormHorario(E.form.h);
+  if (r.error != null) { E.form.mal = r.error; avisa(`Revisa el ${NOMBRES_DIA[r.error].toLowerCase()}`, 'Tiene que cerrar al menos una hora después de abrir', true); E.forzar = true; render(); return; }
+  E.horario = r.dias.slice();
+  setDoc(ref('config', 'horario'), { dias: r.dias, cambiado: Date.now() }).catch(fallo);
+  E.sheet = null; E.form = {}; avisa('Horario guardado', resumenHorario(r.dias));
+}
+function hojaBloqueo() {
+  const f = E.form;
+  return `<div class="sh-head"><div><h3>Bloquear ${f.fecha === hoyISO() ? 'hoy' : fechaLarga(f.fecha)}</h3><div class="sub">Instagram no ofrece estas horas. Lo que ya tienes agendado sigue igual.</div></div><button class="x" data-a="cerrar" aria-label="Cerrar">✕</button></div>
+    <div class="segc" style="grid-template-columns:1fr 1fr"><button class="${f.todo ? 'on' : ''}" data-a="bq-todo" data-v="1">Todo el día</button><button class="${f.todo ? '' : 'on'}" data-a="bq-todo" data-v="0">Unas horas</button></div>
+    ${f.todo ? '' : `<div class="dos"><label class="campo ${f.mal === 'desde' ? 'mal' : ''}"><span>Desde</span><input class="inp" type="time" step="900" data-in="bq-desde" value="${f.desde}"></label>
+      <label class="campo ${f.mal === 'hasta' ? 'mal' : ''}"><span>Hasta</span><input class="inp" type="time" step="900" data-in="bq-hasta" value="${f.hasta}"></label></div>`}
+    <input class="inp" data-in="bq-nota" value="${esc(f.nota)}" placeholder="Motivo (opcional), ej: médico" autocomplete="off" aria-label="Motivo">
+    <button class="btn" data-a="bq-guardar">${ic.candado} Bloquear</button>`;
+}
+function guardarBloqueo() {
+  const r = revisarBloqueo(E.form);
+  if (r.error) { E.form.mal = r.error; avisa(r.error === 'hasta' ? 'Revisa la hora de término' : 'Revisa la hora de inicio', 'Tiene que terminar después de empezar', true); E.forzar = true; render(); return; }
+  const b = r.bloqueo, id = nuevoId('bloqueos');
+  E.bloqueos = [...E.bloqueos, { id, ...b }]; // se ve al tiro, aunque no haya señal
+  setDoc(ref('bloqueos', id), { ...b, creado: Date.now() }).catch(fallo);
+  const dentro = citasDentro(b, E.citas);
+  E.sheet = null; E.form = {};
+  avisa(b.todoElDia ? 'Día bloqueado' : `Bloqueado de ${b.desde} a ${b.hasta}`,
+    dentro.length ? `Ojo: ya tienes a ${dentro.map((c) => primerNombre(cli(c.cl).n)).join(', ')} agendado` : 'Instagram no va a ofrecer esas horas');
+}
+function hojaBloqVer() {
+  const x = E.bloqueos.find((y) => y.id === E.bloqSel); if (!x) { E.sheet = null; return ''; }
+  return `<div class="sh-head"><div><h3>${x.todoElDia ? 'Día bloqueado' : 'Horas bloqueadas'}</h3><div class="sub">${fechaLarga(x.fecha)} · ${textoBloqueo(x)}${x.nota ? ` · ${esc(x.nota)}` : ''}</div></div><button class="x" data-a="cerrar" aria-label="Cerrar">✕</button></div>
+    <p class="sub" style="margin:0;font-size:14.5px">Mientras esté bloqueado, el bot de Instagram no ofrece ${x.todoElDia ? 'horas ese día' : 'esas horas'}.</p>
+    <button class="btn dark" data-a="bloq-quitar" data-id="${x.id}">Quitar bloqueo</button><button class="link" data-a="cerrar">Dejarlo así</button>`;
+}
+function hojaInstagram() {
+  const s = estadoIG(), f = E.form, g = E.bot.ig || {};
+  // Se compara con lo que había antes de pegar el token (los relojes del teléfono y del servidor no siempre calzan).
+  const revisando = !!E.igRevisando && (g.revisado || 0) === E.igRevisando.antes && Date.now() - E.igRevisando.desde < 90000;
+  const estado = revisando ? `<div class="clock"><span>Revisando el token con Instagram…</span></div>`
+    : s.conectado ? `<div class="clock"><span style="color:var(--green)">● Conectado</span><b style="color:var(--ink)">@${esc(s.usuario)}</b></div>`
+      : `<div class="clock"><span>Todavía no está conectado a tu Instagram</span></div>`;
+  return `<div class="sh-head"><div><h3>Instagram automático</h3><div class="sub">Responde solo tus mensajes: horas libres, precios y agendar.</div></div><button class="x" data-a="cerrar" aria-label="Cerrar">✕</button></div>
+    ${estado}${s.error && !revisando ? `<p class="ig-error">${esc(s.error)}</p>` : ''}
+    <button class="sw-row" data-a="ig-activo" role="switch" aria-checked="${!!E.bot.activo}"><b>${ic.ig}Responder solo</b><span class="sw ${E.bot.activo ? 'on' : ''}"></span></button>
+    <div class="ig-como">Cuando alguien te escribe, el bot espera unos segundos y responde. Si tú le escribes en persona a alguien, el bot no se mete en ese chat por 6 horas. Lo que agenda aparece en Hoy con el ícono de Instagram.</div>
+    <label class="campo"><span>Datos de transferencia (el bot se los da a quien quiera transferir)</span><textarea class="inp" rows="3" data-in="ig-transf" placeholder="Ej: Banco Estado, cuenta RUT 12.345.678-9, Juan Pérez">${esc(f.transf)}</textarea></label>
+    <button class="sw-row" data-a="ig-multa" role="switch" aria-checked="${E.bot.multaCancelar !== false}"><b>Cobrar ${pesos(MULTA)} si cancela por Instagram</b><span class="sw ${E.bot.multaCancelar !== false ? 'on' : ''}"></span></button>
+    <button class="btn" data-a="ig-guardar">Guardar</button>
+    <button class="mini-link" style="text-align:left" data-a="ig-avanzado">${f.avanzado ? '− Ocultar conexión' : '+ Conectar la cuenta (lo hace Fabián)'}</button>
+    ${f.avanzado ? `<label class="campo"><span>Token de acceso de Instagram (de Meta for Developers)</span><textarea class="inp mono-txt" rows="3" data-in="ig-token" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Pega aquí el token completo">${esc(f.token)}</textarea></label>
+      <button class="btn dark" data-a="ig-conectar">Conectar</button>
+      <p class="sub">El token se guarda donde la app no lo puede volver a leer: solo lo usa el servidor del bot.</p>` : ''}`;
+}
+function conectarIG() {
+  const t = String(E.form.token || '').trim();
+  if (t.length < 20 || /\s/.test(t)) { avisa('Ese token no se ve bien', 'Cópialo completo, sin espacios', true); return; }
+  E.igRevisando = { antes: (E.bot.ig && E.bot.ig.revisado) || 0, desde: Date.now() };
+  setTimeout(() => { E.forzar = true; render(); }, 91000); // si el servidor no contesta, deja de decir "revisando"
+  setDoc(ref('privado', 'instagram'), { token: t, ts: Date.now() }).catch(fallo);
+  E.form.token = ''; E.form.avanzado = false; E.forzar = true; render();
+}
+
 /* ---------- Hojas ---------- */
 function hoja() {
   if (!E.sheet) return '';
@@ -613,6 +727,7 @@ function hoja() {
     const c = cli(cita.cl), s = SERV[cita.serv] || SERV.basico, esHoy = cita.fecha === hoyISO(), abierta = cita.est === 'pendiente' || cita.est === 'llego';
     const f = E.form;
     body = `<div class="sh-head"><div><h3>${esc(c.n)}</h3><div class="sub">${fechaLarga(cita.fecha)} · ${cita.h} · ${s.n}</div></div><button class="x" data-a="cerrar" aria-label="Cerrar">✕</button></div>
+      ${cita.origen === 'ig' || cita.nota ? `<div class="clock"><span>${cita.origen === 'ig' ? `${ic.ig}Agendó por Instagram` : 'Nota'}</span>${cita.nota ? `<b class="nota-cita">${esc(cita.nota)}</b>` : ''}</div>` : ''}
       ${cita.est === 'listo' ? (f.corr ? formCorreccion(f) : `<div class="clock"><span>${cita.min} min${cita.minManual ? ' (a mano)' : ''} · ${PAGO[cita.pago] || ''}</span><b style="color:var(--ink);font-size:20px">${pesos(cita.total)}</b></div>
           <button class="btn dark" data-a="co-abrir">Corregir cobro</button>`) : ''}
       ${cita.est === 'novino' ? `<div class="clock"><span>No vino</span><span>se le anotaron ${pesos(MULTA)}</span></div>` : ''}
@@ -658,6 +773,10 @@ function hoja() {
   }
   if (E.sheet === 'precios') body = hojaPrecios();
   if (E.sheet === 'respaldo') body = hojaRespaldo();
+  if (E.sheet === 'horario') body = hojaHorario();
+  if (E.sheet === 'bloqueo') body = hojaBloqueo();
+  if (E.sheet === 'bloq-ver') { body = hojaBloqVer(); if (!body) return ''; }
+  if (E.sheet === 'instagram') body = hojaInstagram();
   if (E.sheet === 'fusion') {
     const F = E.fus, de = cli(F.de);
     if (!E.clientes[F.de]) { E.sheet = null; return ''; }
@@ -932,6 +1051,41 @@ function act(a, d) {
     case 'guardar-precios': guardarPrecios(); return;
     case 'respaldo': E.sheet = 'respaldo'; prepararRespaldo(); break;
     case 'bajar': bajarArchivo(d.v); return;
+    /* v5: avisos del bot */
+    case 'av-ok': quitarAviso(d.id); break;
+    case 'av-todos': E.avisos.map((x) => x.id).forEach(quitarAviso); avisa('Avisos vistos', ''); return;
+    case 'av-ver': { const x = E.avisos.find((y) => y.id === d.id); if (x && x.fecha) { E.dia = x.fecha; E.screen = 'hoy'; } quitarAviso(d.id); break; }
+    case 'av-perdonar': {
+      const x = E.avisos.find((y) => y.id === d.id);
+      if (x && x.cl && E.clientes[x.cl]) { const c = cli(x.cl); cambiar('clientes', x.cl, { debe: Math.max(0, (c.debe || 0) - MULTA) }); avisa(`No se le cobra a ${primerNombre(c.n)}`, `Se le quitaron ${pesos(MULTA)}`); }
+      quitarAviso(d.id); return; }
+    /* v5: bloqueos */
+    case 'bloquear': E.form = { fecha: E.dia, todo: false, desde: '15:00', hasta: '17:00', nota: '', mal: null }; E.sheet = 'bloqueo'; break;
+    case 'bq-todo': E.form.todo = d.v === '1'; E.form.mal = null; break;
+    case 'bq-guardar': guardarBloqueo(); return;
+    case 'bloq-ver': E.bloqSel = d.id; E.sheet = 'bloq-ver'; break;
+    case 'bloq-quitar': {
+      const id = d.id; E.bloqueos = E.bloqueos.filter((x) => x.id !== id);
+      deleteDoc(ref('bloqueos', id)).catch(fallo); E.sheet = null; avisa('Bloqueo quitado', 'Instagram puede volver a ofrecer esas horas'); return; }
+    /* v5: horario */
+    case 'horario': E.form = { h: formHorario(E.horario), mal: null }; E.sheet = 'horario'; break;
+    case 'h-dia': { const x = E.form.h[+d.i]; if (x) x.on = !x.on; E.form.mal = null; break; }
+    case 'h-base': E.form.h = formHorario(HORARIO_BASE); E.form.mal = null; break;
+    case 'h-guardar': guardarHorario(); return;
+    /* v5: Instagram automático */
+    case 'instagram': E.form = { transf: E.bot.transferencia || '', token: '', avanzado: !estadoIG().conectado }; E.sheet = 'instagram'; break;
+    case 'ig-activo': {
+      if (!estadoIG().conectado && !E.bot.activo) { avisa('Primero hay que conectar tu Instagram', 'Lo hace Fabián una sola vez', true); return; }
+      const v = !E.bot.activo; E.bot = { ...E.bot, activo: v };
+      setDoc(ref('config', 'bot'), { activo: v }, { merge: true }).catch(fallo);
+      avisa(v ? 'Instagram automático encendido' : 'Instagram automático apagado', v ? 'El bot responde tus mensajes' : 'Respondes tú, como antes'); return; }
+    case 'ig-multa': { const v = E.bot.multaCancelar === false; E.bot = { ...E.bot, multaCancelar: v }; setDoc(ref('config', 'bot'), { multaCancelar: v }, { merge: true }).catch(fallo); break; }
+    case 'ig-guardar': {
+      const t = String(E.form.transf || '').trim().slice(0, 300); E.bot = { ...E.bot, transferencia: t };
+      setDoc(ref('config', 'bot'), { transferencia: t }, { merge: true }).catch(fallo);
+      E.sheet = null; avisa('Guardado', t ? 'El bot ya tiene tus datos de transferencia' : ''); return; }
+    case 'ig-avanzado': E.form.avanzado = !E.form.avanzado; break;
+    case 'ig-conectar': conectarIG(); return;
     default: return;
   }
   E.forzar = true; render();
@@ -1269,7 +1423,19 @@ root.addEventListener('input', (e) => {
   if (k === 'min-manual' && E.cobro) E.cobro.minManual = t.value;
   /* v4 */
   if (k.startsWith('pr-')) { f[k.slice(3)] = t.value; if (f.mal === k.slice(3)) { f.mal = null; t.closest('.campo').classList.remove('mal'); } }
+  /* v5 */
+  if ((k === 'h-a' || k === 'h-b') && f.h) { const x = f.h[+t.dataset.i]; if (x) x[k === 'h-a' ? 'a' : 'b'] = t.value; }
+  if (k === 'bq-desde') f.desde = t.value;
+  if (k === 'bq-hasta') f.hasta = t.value;
+  if (k === 'bq-nota') f.nota = t.value;
+  if (k === 'ig-transf') f.transf = t.value;
+  if (k === 'ig-token') f.token = t.value;
 });
+// Un aviso del bot visto: se borra (así la lista no crece).
+function quitarAviso(id) {
+  E.avisos = E.avisos.filter((x) => x.id !== id);
+  deleteDoc(ref('avisos', id)).catch(fallo);
+}
 
 /* ---------- Gestos ---------- */
 // Deslizar un cliente: ← deja ver la X (borrar u ocultar), → marca o quita favorito.
@@ -1457,6 +1623,22 @@ function oirDatos() {
   onSnapshot(query(R('visitas'), where('fecha', '>=', mesAntes(hoyISO().slice(0, 8) + '01'))), (s) => {
     E.visitas = s.docs.map((d) => Object.assign({ id: d.id }, d.data())); pedirRender();
   }, (e) => console.error('visitas', e));
+  /* v5: horario, bloqueos y bot de Instagram */
+  onSnapshot(doc(db, 'barberias', E.b, 'config', 'horario'), (s) => { E.horario = horarioValido(s.exists() ? s.data() : null); pedirRender(); }, (e) => console.error('horario', e));
+  onSnapshot(doc(db, 'barberias', E.b, 'config', 'bot'), (s) => { E.bot = s.exists() ? s.data() : {}; pedirRender(); }, (e) => console.error('bot', e));
+  onSnapshot(query(R('bloqueos'), where('fecha', '>=', sumarDias(hoyISO(), -7))), (s) => {
+    E.bloqueos = s.docs.map((d) => Object.assign({ id: d.id }, d.data())); pedirRender();
+  }, (e) => console.error('bloqueos', e));
+  let primeraVez = true;
+  onSnapshot(R('avisos'), (s) => {
+    const antes = new Set(E.avisos.map((x) => x.id));
+    E.avisos = s.docs.map((d) => Object.assign({ id: d.id }, d.data())).sort((a, b) => (b.creado || 0) - (a.creado || 0));
+    // Con la app abierta, lo nuevo del bot también sale como aviso abajo.
+    const nuevo = !primeraVez && E.avisos.find((x) => !antes.has(x.id));
+    primeraVez = false;
+    if (nuevo) avisa(nuevo.tipo === 'reserva' ? 'Hora nueva por Instagram' : nuevo.tipo === 'derivado' ? 'Te necesitan en Instagram' : 'Instagram', nuevo.texto || '');
+    else pedirRender();
+  }, (e) => console.error('avisos', e));
 }
 
 async function arrancar() {

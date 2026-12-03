@@ -4,6 +4,7 @@ rules_version = '2';
 //
 // /barberias/{codigo}/{coleccion}/{doc}
 //   Datos del barbero. Entra quien tiene sesión (anónima) y conoce el código largo de su link.
+//   v5 suma 'bloqueos' (horas que el bot no ofrece) y 'avisos' (lo que hizo el bot de Instagram).
 //   No hay regla para listar /barberias, así que los códigos no se pueden descubrir.
 //
 // /locales/{publico}
@@ -28,8 +29,19 @@ service cloud.firestore {
 
     match /barberias/{codigo}/{coleccion}/{doc} {
       allow read, write: if conSesion() && codigoOk(codigo)
-                         && coleccion in ['config', 'clientes', 'citas', 'visitas', 'fotos'];
+                         && coleccion in ['config', 'clientes', 'citas', 'visitas', 'fotos', 'bloqueos', 'avisos'];
     }
+
+    // v5: el token de Instagram se pega en la app y solo lo lee el servidor del bot.
+    // La app puede escribirlo, pero nadie lo puede leer de vuelta (el servidor usa permisos de administrador).
+    match /barberias/{codigo}/privado/{doc} {
+      allow create, update: if conSesion() && codigoOk(codigo) && doc == 'instagram'
+                            && request.resource.data.keys().hasOnly(['token', 'ts'])
+                            && request.resource.data.token is string
+                            && request.resource.data.token.size() >= 20 && request.resource.data.token.size() <= 2000;
+      allow read, delete: if false;
+    }
+    // /bot/** (tokens y conversaciones de Instagram) no tiene reglas: solo el servidor entra.
 
     match /locales/{p} {
       allow read: if conSesion() && request.auth.uid in resource.data.duenos;

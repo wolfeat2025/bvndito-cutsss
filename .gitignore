@@ -3,3 +3,7 @@ pruebas/capturas/
 node_modules/
 .firebase/
 .firebaserc
+# claves locales del bot (nunca a GitHub)
+.secret.local
+.env*
+*.local
