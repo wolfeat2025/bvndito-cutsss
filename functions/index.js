@@ -21,8 +21,8 @@ import { crearGemini } from './lib/gemini.js';
 import { crearInstagram, firmaValida, leerEventos } from './lib/instagram.js';
 import { ESPERA_MS, atenderChat, guardarEvento, tomarTurno, soltarTurno, conectarCuenta, renovarTokens, limpiarChats, anotarFirmaMala } from './lib/bot.js';
 
-// Misma región que la base de datos de Firestore (São Paulo).
-const REGION = 'southamerica-east1';
+// Misma región que la base de datos de Firestore (Santiago).
+const REGION = 'southamerica-west1';
 setGlobalOptions({ region: REGION, maxInstances: 5, memory: '256MiB' });
 
 initializeApp();

@@ -11,7 +11,7 @@ le muestra en su propio celular.
 ## Publicar (una sola vez)
 
 1. **Crear el proyecto**: https://console.firebase.google.com → *Agregar proyecto* → nombre `bvndito-cutsss` → sin Google Analytics.
-2. **Base de datos**: *Compilación → Firestore Database → Crear base de datos* → ubicación `southamerica-east1 (São Paulo)` → *modo de producción*.
+2. **Base de datos**: *Compilación → Firestore Database → Crear base de datos* → ubicación `southamerica-west1 (Santiago)` → *modo de producción*.
 3. **Reglas**: en Firestore, pestaña *Reglas* → borrar todo → pegar el contenido de `firestore.rules` → *Publicar*.
 4. **Sesión anónima**: *Compilación → Authentication → Comenzar → Método de acceso → Anónimo → Habilitar → Guardar*.
 5. **Datos de la app web**: ⚙️ *Configuración del proyecto → Tus apps → `</>` Web* → apodo `bvndito` (sin Hosting) → copiar el bloque `firebaseConfig` y pegarlo en `js/config.js`.
