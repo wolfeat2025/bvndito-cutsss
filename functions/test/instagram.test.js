@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { firmaValida, leerEventos, enMensajes, partirTexto } from '../lib/instagram.js';
+import { firmaValida, leerEventos, enMensajes, partirTexto, crearInstagram } from '../lib/instagram.js';
 import { leerTurno } from '../lib/gemini.js';
 
 const CUENTA = '1784100000000001';
@@ -33,6 +33,37 @@ test('webhook: mensajes de clientes, ecos y lo que se ignora', () => {
   assert.equal(ev[1].cliente, '111');
   assert.match(ev[2].texto, /audio/);
   assert.match(ev[3].texto, /^\[Respondiendo a una historia del barbero\] 🔥/);
+});
+
+test('webhook: también lee el formato entry[].changes[] (field "messages")', () => {
+  const ev = leerEventos({ object: 'instagram', entry: [{ id: CUENTA, changes: [
+    { field: 'messages', value: { sender: { id: '777' }, recipient: { id: CUENTA }, timestamp: 2000, message: { mid: 'm7', text: 'hola' } } },
+    { field: 'comments', value: { text: 'no es un mensaje' } },
+  ] }] });
+  assert.equal(ev.length, 1);
+  assert.equal(ev[0].cliente, '777');
+});
+
+test('API unificada: todo va a graph.facebook.com; yo() saca la cuenta compartida; canjear() manda el código', async () => {
+  const pedidos = [];
+  const respuestas = [
+    { data: [{ id: '17841999', username: 'bvndito_cutsss' }] },
+    { access_token: 'SUAT123', token_type: 'bearer' },
+    { data: [] },
+  ];
+  const fetchFn = async (url, op) => { pedidos.push({ url: String(url), op }); return { ok: true, status: 200, json: async () => respuestas.shift() }; };
+  const ig = crearInstagram(fetchFn);
+  assert.deepEqual(await ig.yo('T'), { user_id: '17841999', username: 'bvndito_cutsss', id: '17841999' });
+  assert.match(pedidos[0].url, /^https:\/\/graph\.facebook\.com\/v\d+\.\d+\/me\/assigned_instagram_accounts\?fields=id,username$/);
+  assert.equal(pedidos[0].op.headers.Authorization, 'Bearer T');
+  const r = await ig.canjear('COD', { appId: 'APP', secreto: 'S', vuelta: 'https://x.net/instagram' });
+  assert.equal(r.access_token, 'SUAT123');
+  const u = new URL(pedidos[1].url);
+  assert.equal(u.origin + u.pathname, 'https://graph.facebook.com/v27.0/oauth/access_token');
+  assert.deepEqual(Object.fromEntries(u.searchParams), { client_id: 'APP', client_secret: 'S', redirect_uri: 'https://x.net/instagram', code: 'COD' });
+  await assert.rejects(ig.yo('T'), /ninguna cuenta/);
+  await ig.enviar('T', '17841999', '111', 'hola').catch(() => {});
+  assert.match(pedidos.at(-1).url, /^https:\/\/graph\.facebook\.com\/v27\.0\/17841999\/messages$/);
 });
 
 test('respuesta del bot → un mensaje por párrafo, máximo 3, y nunca más de 1000 bytes', () => {

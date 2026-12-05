@@ -21,7 +21,7 @@ const preciosActuales = () => ({ basico: SERV.basico.p, completo: SERV.completo.
 const RESERVA_MIN = 60;
 const MIN_VALIDO = 5;
 const codigoOk = (c) => typeof c === 'string' && /^[A-Za-z0-9]{24,64}$/.test(c);
-const VERSION_APP = 'v5.1 · 5 dic';
+const VERSION_APP = 'v5.2 · 5 dic';
 const MIN_CHIPS = [20, 30, 40, 50, 60];
 const PARTES = ['Lados', 'Arriba', 'Nuca', 'Barba', 'Cejas', 'Diseño', 'Máquina'];
 const FILTROS = [['todos', 'Todos'], ['fav', '★ Favoritos'], ['debe', 'Deben'], ['hora', 'Con hora'], ['nuevos', 'Nuevos'],
@@ -644,6 +644,15 @@ function hojaBloqVer() {
     <p class="sub" style="margin:0;font-size:14.5px">Mientras esté bloqueado, el bot de Instagram no ofrece ${x.todoElDia ? 'horas ese día' : 'esas horas'}.</p>
     <button class="btn dark" data-a="bloq-quitar" data-id="${x.id}">Quitar bloqueo</button><button class="link" data-a="cerrar">Dejarlo así</button>`;
 }
+// Inicio de sesión unificado de Meta (app "Bvndito Bot"): el barbero entra con su Instagram y acepta;
+// Meta lo devuelve al bot (función "instagram"), que guarda la conexión. En "state" va el código de la barbería.
+function linkConectarIG() {
+  return 'https://www.facebook.com/dialog/oauth?' + new URLSearchParams({
+    client_id: '2148355209120513', config_id: '1849435449517798', display: 'popup',
+    override_default_response_type: 'true', response_type: 'code', prompt: 'login', state: E.b || '',
+    redirect_uri: 'https://southamerica-west1-bvndito-cuts.cloudfunctions.net/instagram',
+  });
+}
 function hojaInstagram() {
   const s = estadoIG(), f = E.form, g = E.bot.ig || {};
   // Se compara con lo que había antes de pegar el token (los relojes del teléfono y del servidor no siempre calzan).
@@ -653,6 +662,8 @@ function hojaInstagram() {
       : `<div class="clock"><span>Todavía no está conectado a tu Instagram</span></div>`;
   return `<div class="sh-head"><div><h3>Instagram automático</h3><div class="sub">Responde solo tus mensajes: horas libres, precios y agendar.</div></div><button class="x" data-a="cerrar" aria-label="Cerrar">✕</button></div>
     ${estado}${s.error && !revisando ? `<p class="ig-error">${esc(s.error)}</p>` : ''}
+    ${s.conectado ? '' : `<button class="btn dark" data-a="ig-meta">${ic.ig} Conectar mi Instagram</button>
+    <p class="sub" style="margin:0">Entras con tu Instagram, aceptas, y vuelves con un ✅. Antes acepta la invitación de evaluador de <b>Bvndito Bot</b> (Instagram → Configuración → Apps y sitios web).</p>`}
     <button class="sw-row" data-a="ig-activo" role="switch" aria-checked="${!!E.bot.activo}"><b>${ic.ig}Responder solo</b><span class="sw ${E.bot.activo ? 'on' : ''}"></span></button>
     <div class="ig-como">Cuando alguien te escribe, el bot espera unos segundos y responde. Si tú le escribes en persona a alguien, el bot no se mete en ese chat por 6 horas. Lo que agenda aparece en Hoy con el ícono de Instagram.</div>
     <label class="campo"><span>Datos de transferencia (el bot se los da a quien quiera transferir)</span><textarea class="inp" rows="3" data-in="ig-transf" placeholder="Ej: Banco Estado, cuenta RUT 12.345.678-9, Juan Pérez">${esc(f.transf)}</textarea></label>
@@ -1093,6 +1104,7 @@ function act(a, d) {
       E.sheet = null; avisa('Guardado', t ? 'El bot ya tiene tus datos de transferencia' : ''); return; }
     case 'ig-avanzado': E.form.avanzado = !E.form.avanzado; break;
     case 'ig-conectar': conectarIG(); return;
+    case 'ig-meta': location.href = linkConectarIG(); return;
     default: return;
   }
   E.forzar = true; render();

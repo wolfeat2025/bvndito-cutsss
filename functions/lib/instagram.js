@@ -1,8 +1,10 @@
-// Instagram (API con inicio de sesión de Instagram): leer los webhooks, verificar la firma y mandar mensajes.
+// Instagram (API con inicio de sesión unificado de Meta): leer los webhooks, verificar la firma y mandar mensajes.
+// Desde fines de 2026 las apps nuevas de Meta no tienen "inicio de sesión de Instagram": todo va por graph.facebook.com
+// con un token de usuario del sistema (SUAT) que no vence. Por eso ya no hay renovación nocturna.
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
 export const VERSION_API = 'v27.0';
-const API = `https://graph.instagram.com/${VERSION_API}`;
+const API = `https://graph.facebook.com/${VERSION_API}`;
 
 export class ErrorIG extends Error {
   constructor(mensaje, detalle) { super(mensaje); this.detalle = detalle || null; this.codigo = detalle?.code ?? null; }
@@ -37,7 +39,10 @@ export function leerEventos(body) {
   const out = [];
   for (const entry of body?.entry ?? []) {
     const cuenta = String(entry?.id ?? '');
-    for (const ev of entry?.messaging ?? []) {
+    // Formato normal: entry[].messaging[]. Por si Meta lo manda como entry[].changes[] (field "messages"), se lee igual.
+    const eventos = [...(entry?.messaging ?? []),
+      ...(entry?.changes ?? []).filter((c) => c?.field === 'messages' && c?.value?.message).map((c) => c.value)];
+    for (const ev of eventos) {
       const m = ev?.message;
       if (!m || m.is_deleted || m.is_unsupported || m.is_self) continue;
       const ts = Number(ev.timestamp) || Date.now();
@@ -106,8 +111,18 @@ export function crearInstagram(fetchFn = fetch) {
     }, fetchFn),
     // Nombre y usuario de quien escribe (solo funciona con quien le escribió a la cuenta).
     perfil: (token, igsid) => pedir(`${API}/${igsid}?fields=name,username`, { headers: conToken(token) }, fetchFn),
-    // La cuenta dueña del token: { user_id, username, id }.
-    yo: (token) => pedir(`${API}/me?fields=user_id,username,name`, { headers: conToken(token) }, fetchFn),
+    // La cuenta de Instagram que el barbero compartió con la app: { user_id, username, id }.
+    // Con el token de usuario del sistema, /me es el "usuario del sistema"; la cuenta está en assigned_instagram_accounts.
+    async yo(token) {
+      const r = await pedir(`${API}/me/assigned_instagram_accounts?fields=id,username`, { headers: conToken(token) }, fetchFn);
+      const c = (r?.data ?? [])[0];
+      if (!c?.id) throw new ErrorIG('El token no tiene ninguna cuenta de Instagram compartida');
+      return { user_id: String(c.id), username: c.username || '', id: String(c.id) };
+    },
+    // Cambia el código que Meta deja en la dirección de vuelta por el token (se hace en el servidor, con la clave secreta).
+    canjear: (codigo, { appId, secreto, vuelta }) => pedir(`${API}/oauth/access_token?${new URLSearchParams({
+      client_id: appId, client_secret: secreto, redirect_uri: vuelta, code: codigo,
+    })}`, {}, fetchFn),
     // Activa los avisos de mensajes para la cuenta. Prueba con ecos y, si Meta no los acepta, solo mensajes.
     async suscribir(token, cuenta) {
       try {
@@ -116,7 +131,5 @@ export function crearInstagram(fetchFn = fetch) {
         return pedir(`${API}/${cuenta}/subscribed_apps?subscribed_fields=messages`, { method: 'POST', headers: conToken(token) }, fetchFn);
       }
     },
-    // Renueva el token por otros 60 días (tiene que tener al menos 24 horas).
-    renovar: (token) => pedir(`https://graph.instagram.com/refresh_access_token?grant_type=ig_refresh_token&access_token=${encodeURIComponent(token)}`, {}, fetchFn),
   };
 }

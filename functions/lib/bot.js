@@ -483,8 +483,9 @@ async function avisoError(B, chatRef, chat, perfil, cliente, texto) {
   await chatRef.set({ ultimoError: Date.now() }, { merge: true });
 }
 
-/* ---------- Conectar la cuenta y renovar el acceso ---------- */
-// El token lo pega Fabián en la app (Mis números → Instagram). Se revisa, se guarda aparte y se activan los avisos.
+/* ---------- Conectar la cuenta ---------- */
+// Llega por el link de inicio de sesión (index.js canjea el código) o pegado a mano en la app (Mis números → Instagram).
+// Se revisa, se guarda aparte y se activan los avisos.
 export async function conectarCuenta({ db, ig, b, token }) {
   const cfgRef = db.collection('barberias').doc(b).collection('config').doc('bot');
   token = String(token || '').trim();
@@ -498,7 +499,8 @@ export async function conectarCuenta({ db, ig, b, token }) {
     if (!cuenta) throw new Error('Instagram no dijo qué cuenta es');
     let errorAvisos = null;
     try { await ig.suscribir(token, cuenta); } catch (e) { errorAvisos = e.message; }
-    await db.collection('bot').doc(cuenta).set({ token, b, usuario: yo.username || '', appId: String(yo.id || ''), renovado: Date.now(), conectado: Date.now() }, { merge: true });
+    // Token de usuario del sistema (inicio de sesión unificado): no vence, no hay que renovarlo.
+    await db.collection('bot').doc(cuenta).set({ token, b, usuario: yo.username || '', appId: String(yo.id || ''), conectado: Date.now() }, { merge: true });
     olvidarCuentas();
     await cfgRef.set({ ig: {
       usuario: yo.username || '', cuenta, conectado: Date.now(), revisado: Date.now(),
@@ -508,22 +510,6 @@ export async function conectarCuenta({ db, ig, b, token }) {
   } catch (e) {
     await cfgRef.set({ ig: { error: `Instagram no aceptó el token: ${e.message}`, revisado: Date.now() } }, { merge: true });
     return { ok: false };
-  }
-}
-
-// Los tokens duran 60 días: se renuevan cada 5.
-export async function renovarTokens({ db, ig, ahoraMs = Date.now() }) {
-  const s = await db.collection('bot').get();
-  for (const d of s.docs) {
-    const x = d.data();
-    if (!x.token || ahoraMs - (x.renovado || 0) < 5 * 24 * HORA) continue;
-    try {
-      const r = await ig.renovar(x.token);
-      if (!r?.access_token) throw new Error('respuesta sin token');
-      await d.ref.set({ token: r.access_token, renovado: ahoraMs, vence: ahoraMs + (Number(r.expires_in) || 0) * 1000 }, { merge: true });
-    } catch (e) {
-      if (x.b) await db.collection('barberias').doc(x.b).collection('config').doc('bot').set({ ig: { error: `No se pudo renovar el acceso a Instagram (${e.message}). Hay que pegar un token nuevo.`, revisado: ahoraMs } }, { merge: true });
-    }
   }
 }
 
