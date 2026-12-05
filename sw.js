@@ -1,7 +1,7 @@
 // Service worker: deja la app guardada en el teléfono para que abra aunque no haya señal.
 // Archivos propios: primero la red (así cada arreglo llega al tiro) y si no hay señal, la copia guardada.
 // Librerías externas (Firebase, QR): primero la copia guardada.
-const VERSION = 'bvndito-v5';
+const VERSION = 'bvndito-v5-1';
 const ARCHIVOS = [
   './', 'index.html', 'llegue.html', 'manifest.json', 'css/app.css', 'css/llegue.css',
   'js/app.js', 'js/agenda.js', 'js/ajustes.js', 'js/horario.js', 'js/llegue.js', 'js/db.js', 'js/comun.js', 'js/config.js',

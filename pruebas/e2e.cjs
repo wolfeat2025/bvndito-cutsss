@@ -320,6 +320,27 @@ const foto = (p, n) => p.screenshot({ path: path.join(FOTOS, n + '.png') });
     await toca(bar, '[data-a="bloq-quitar"]');
     ok('v5: desbloquear el día', !(await ver(bar, 'No atiendes este día', 1500)));
 
+    // 17. v5.1: un corte empezado otro día y nunca cobrado no deja al cliente "en la silla" para siempre
+    await toca(bar, '[data-a="tab"][data-v="clientes"]');
+    const kv = await bar.evaluate(async () => {
+      const fs = await import('https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js');
+      const m = await import('/js/db.js'), b = window.__E.b, ayer = new Date(Date.now() - 86400000);
+      const f = `${ayer.getFullYear()}-${String(ayer.getMonth() + 1).padStart(2, '0')}-${String(ayer.getDate()).padStart(2, '0')}`;
+      await fs.setDoc(m.doc(m.db, 'barberias', b, 'clientes', 'viejo1'), { n: 'Wolfeat Prueba' });
+      await fs.setDoc(m.doc(m.db, 'barberias', b, 'citas', 'viejo1c'), { cl: 'viejo1', fecha: f, h: '12:00', est: 'encurso', serv: 'basico', run: { acc: 60, desde: null } });
+      return 'viejo1';
+    });
+    await bar.waitForFunction(() => window.__E.clientes.viejo1 && window.__E.citas.some((c) => c.id === 'viejo1c'), null, { timeout: 10000 }).catch(() => {});
+    await bar.evaluate((k) => document.querySelector(`[data-a="borrar-cli"][data-k="${k}"]`).click(), kv);
+    await toca(bar, '.sheet [data-a="borrar-todo"]');
+    ok('v5.1: borrar pide confirmación (y no dice "en la silla" por un corte viejo)', await ver(bar, '¿Borrar a Wolfeat Prueba?') && !(await ver(bar, 'Está en la silla', 800)));
+    await foto(bar, '17-confirmar-borrar');
+    await toca(bar, '.sheet [data-a="borrar-no"]');
+    ok('v5.1: "No" vuelve atrás sin borrar', await ver(bar, '¿Qué hacemos con Wolfeat?') && await bar.evaluate(() => !!window.__E.clientes.viejo1));
+    await toca(bar, '.sheet [data-a="borrar-todo"]');
+    await toca(bar, '.sheet [data-a="borrar-todo"]');
+    ok('v5.1: "Sí, borrar" borra al cliente', await ver(bar, 'Wolfeat Prueba borrado'));
+
     for (const p of [bar, c1, c2, bar2, c5]) ok(`Sin errores de JavaScript (${p.nombre})`, p.errores.length === 0, p.errores.slice(0, 3).join(' | '));
   } catch (e) { console.error(e); fallas++; }
   for (const b of navegadores) await b.close().catch(() => {});

@@ -21,7 +21,7 @@ const preciosActuales = () => ({ basico: SERV.basico.p, completo: SERV.completo.
 const RESERVA_MIN = 60;
 const MIN_VALIDO = 5;
 const codigoOk = (c) => typeof c === 'string' && /^[A-Za-z0-9]{24,64}$/.test(c);
-const VERSION_APP = 'v5 · 3 dic';
+const VERSION_APP = 'v5.1 · 5 dic';
 const MIN_CHIPS = [20, 30, 40, 50, 60];
 const PARTES = ['Lados', 'Arriba', 'Nuca', 'Barba', 'Cejas', 'Diseño', 'Máquina'];
 const FILTROS = [['todos', 'Todos'], ['fav', '★ Favoritos'], ['debe', 'Deben'], ['hora', 'Con hora'], ['nuevos', 'Nuevos'],
@@ -66,7 +66,8 @@ function lotes() {
 }
 const porHora = (a, b) => (a.h || '').localeCompare(b.h || '');
 const citasDe = (iso) => E.citas.filter((c) => c.fecha === iso).sort(porHora);
-const enCurso = () => E.citas.find((c) => c.est === 'encurso');
+// Solo un corte de HOY está en la silla. Uno empezado otro día y nunca cobrado queda "Sin cobrar" y no bloquea nada.
+const enCurso = () => E.citas.find((c) => c.est === 'encurso' && c.fecha === hoyISO());
 const elapsed = (c) => Math.floor(((c && c.run && c.run.acc) || 0) + (c && c.run && c.run.desde ? (Date.now() - c.run.desde) / 1000 : 0));
 const corriendo = (c) => !!(c && c.run && c.run.desde);
 const fmt = (s) => { s = Math.max(0, s); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60, p = (v) => String(v).padStart(2, '0');
@@ -159,7 +160,7 @@ function spec(c) {
 }
 function estadoFila(c) {
   if (c.est === 'llego') return `<span class="dot">● Llegó ${c.llego || ''}</span>`;
-  if (c.est === 'encurso') return 'En la silla';
+  if (c.est === 'encurso') return c.fecha === hoyISO() ? 'En la silla' : 'Sin cobrar';
   if (c.est === 'listo') return `${c.min || '—'} min · ${pesos(c.total)}`;
   if (c.est === 'novino') return 'No vino';
   return SERV[c.serv] ? SERV[c.serv].n : '';
@@ -739,7 +740,7 @@ function hoja() {
         : abierta ? `<button class="btn dark" data-a="cambiar-hora">Cambiar hora o servicio</button>` : ''}
       <button class="btn dark" data-a="ficha" data-k="${cita.cl}">Ver ficha de ${esc(primerNombre(c.n))}</button>
       ${abierta && esHoy ? `<button class="link" data-a="novino" data-id="${cita.id}">No vino</button>` : ''}
-      ${cita.est !== 'encurso' && cita.est !== 'listo' ? `<button class="link red" data-a="quitar">${E.quitar ? 'Toca otra vez para quitarla' : 'Quitar de la agenda'}</button>` : ''}
+      ${(cita.est !== 'encurso' || cita.fecha !== hoyISO()) && cita.est !== 'listo' ? `<button class="link red" data-a="quitar">${E.quitar ? 'Toca otra vez para quitarla' : 'Quitar de la agenda'}</button>` : ''}
       ${cita.est === 'listo' && !f.corr ? `<button class="link red" data-a="anular">${E.anular ? 'Toca otra vez para anular el cobro' : 'Anular cobro'}</button>` : ''}`;
   }
   if (E.sheet === 'proxima') { body = hojaProxima(); if (!body) return ''; }
@@ -767,9 +768,13 @@ function hoja() {
     body = `<div class="sh-head"><h3>¿Qué hacemos con ${esc(primerNombre(c.n))}?</h3><button class="x" data-a="cerrar" aria-label="Cerrar">✕</button></div>
       ${c.oculto ? `<button class="opcion" data-a="mostrar" data-k="${k}"><b>Mostrar de nuevo</b><span>Vuelve a aparecer en la lista de clientes.</span></button>`
         : `<button class="opcion" data-a="ocultar" data-k="${k}"><b>Ocultar</b><span>Sale de la lista. Sus cortes siguen contando en Mis números y vuelve solo si regresa.${nc ? ` Su hora agendada se mantiene.` : ''}</span></button>`}
-      <button class="opcion red ${E.confirmar ? 'armado' : ''}" data-a="borrar-todo" data-k="${k}"><b>${E.confirmar ? 'Toca otra vez para borrar todo' : 'Borrar todo'}</b>
+      <button class="opcion red" data-a="borrar-todo" data-k="${k}"><b>Borrar todo</b>
         <span>Se borran su ficha, fotos, horas${nc ? ` (tiene ${nc} agendada${nc === 1 ? '' : 's'})` : ''} y cortes. Mis números baja. No se puede deshacer.</span></button>
       <button class="link" data-a="cerrar">Cancelar</button>`;
+    if (E.confirmar) body = `<div class="sh-head"><h3>¿Borrar a ${esc(c.n)}?</h3><button class="x" data-a="cerrar" aria-label="Cerrar">✕</button></div>
+      <p class="sub" style="margin:0;font-size:14.5px">Se borra todo: ficha, fotos, horas${nc ? ` (${nc} agendada${nc === 1 ? '' : 's'})` : ''} y cortes. No se puede deshacer.</p>
+      <button class="btn red" data-a="borrar-todo" data-k="${k}">Sí, borrar</button>
+      <button class="btn dark" data-a="borrar-no">No</button>`;
   }
   if (E.sheet === 'precios') body = hojaPrecios();
   if (E.sheet === 'respaldo') body = hojaRespaldo();
@@ -970,7 +975,8 @@ function act(a, d) {
       avisa(`${primerNombre(c.n)} quedó oculto`, 'Está en el filtro "Ocultos"', false, () => { cambiar('clientes', k, { oculto: false }); });
       return; }
     case 'mostrar': cambiar('clientes', d.k, { oculto: false }); E.sheet = null; avisa(`${primerNombre(cli(d.k).n)} vuelve a la lista`, ''); return;
-    case 'borrar-todo': if (!E.confirmar) { E.confirmar = true; break; } borrarTodo(d.k); return;
+    case 'borrar-todo': if (!E.confirmar) { if (enSilla(d.k)) { avisa('Está en la silla', 'Termina su corte primero', true); return; } E.confirmar = true; break; } borrarTodo(d.k); return;
+    case 'borrar-no': E.confirmar = false; break;
     case 'deshacer': { const f = E.deshacer; E.deshacer = null; E.toast = null; clearTimeout(toastT); if (f) f(); break; }
     case 'portada': if (!fotosDe(E.ficha).length && E.fotos[E.ficha] !== 'cargando') { elegirFoto({ tipo: 'agregar', k: E.ficha }); return; } E.sheet = 'portada'; break;
     case 'foto-agregar': elegirFoto({ tipo: 'agregar', k: E.ficha }); E.sheet = null; break;
@@ -1366,9 +1372,10 @@ function confirmarDuda(p, a) {
   }
   fusionar(p, a, cli(a).n, E.screen === 'ficha');
 }
+const enSilla = (k) => { const c = enCurso(); return !!c && c.cl === k; };
 async function borrarTodo(k) {
   const c = E.clientes[k]; if (!c) return;
-  if (E.citas.some((y) => y.cl === k && y.est === 'encurso')) { avisa('Está en la silla', 'Termina su corte primero', true); return; }
+  if (enSilla(k)) { avisa('Está en la silla', 'Termina su corte primero', true); return; }
   E.sheet = null; E.confirmar = false;
   if (E.screen === 'ficha' && E.ficha === k) E.screen = 'clientes';
   try {
