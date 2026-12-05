@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  minutosHasta,
   ahoraChile, estadoDia, validarHora, horarioValido, horarioTexto, proximosDias, resumirLibres, sumarDias, diaSemana, fechaLarga, HORARIO_BASE,
 } from '../lib/agenda.js';
 
@@ -51,9 +52,16 @@ test('las citas activas ocupan una hora; las quitadas o terminadas no', () => {
   assert.ok(libres.includes('14:00') && libres.includes('17:30'));
 });
 
-test('hoy no se ofrecen horas que parten en menos de una hora', () => {
-  const d = estadoDia({ fecha: '2026-12-03', horario, citas: [], bloqueos: [], ahora: { ...ahora, min: 14 * 60 + 10 } });
-  assert.equal(d.libres[0], '15:30');
+test('por Instagram se agenda desde mañana y hasta 5 días adelante', () => {
+  assert.equal(estadoDia({ fecha: '2026-12-03', horario, citas: [], bloqueos: [], ahora }).estado, 'pronto');
+  assert.equal(estadoDia({ fecha: '2026-12-04', horario, citas: [], bloqueos: [], ahora }).estado, 'ok');
+  assert.equal(estadoDia({ fecha: '2026-12-08', horario, citas: [], bloqueos: [], ahora }).estado, 'ok');
+  assert.equal(estadoDia({ fecha: '2026-12-09', horario, citas: [], bloqueos: [], ahora }).estado, 'lejos');
+});
+
+test('minutos que faltan para una hora, cruzando días', () => {
+  assert.equal(minutosHasta({ fecha: '2026-12-03', min: 600 }, '2026-12-03', '18:00'), 480);
+  assert.equal(minutosHasta({ fecha: '2026-12-03', min: 22 * 60 }, '2026-12-04', '08:00'), 600);
 });
 
 test('domingo, días bloqueados, días pasados y muy lejanos', () => {

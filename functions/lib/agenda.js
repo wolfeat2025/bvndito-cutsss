@@ -6,8 +6,12 @@
 export const ZONA = 'America/Santiago';
 export const DURACION = 60; // minutos que se reserva cada hora
 export const PASO = 30; // cada cuántos minutos puede empezar una hora
-export const ANTICIPACION = 60; // no se ofrecen horas que parten en menos de esto
-export const DIAS_MAX = 14; // hasta cuántos días adelante se agenda
+export const ANTICIPACION = 60; // no se ofrecen horas que parten en menos de esto (si DIAS_MIN es 0)
+// Reglas del barbero (5-dic): por Instagram se agenda con 1 día de anticipación y hasta 5 días adelante.
+export const DIAS_MIN = 1; // 1 = desde mañana; 0 = también hoy
+export const DIAS_MAX = 5; // hasta cuántos días adelante se agenda
+export const CAMBIO_GRATIS_H = 10; // cambiar la hora es gratis hasta estas horas antes; después cuesta lo mismo que cancelar
+export const TOLERANCIA_MIN = 15; // minutos de espera por atraso; después se pierde la hora
 export const ACTIVAS = ['pendiente', 'llego', 'encurso'];
 
 // Mismo horario de partida que la app (js/horario.js). Índice 0 = domingo.
@@ -92,6 +96,7 @@ export function estadoDia({ fecha, horario, citas, bloqueos, ahora, sinCita = nu
   if (!esFecha(fecha)) return { estado: 'invalida', libres: [] };
   if (fecha < ahora.fecha) return { estado: 'pasado', libres: [] };
   if (fecha > sumarDias(ahora.fecha, DIAS_MAX)) return { estado: 'lejos', libres: [] };
+  if (fecha < sumarDias(ahora.fecha, DIAS_MIN)) return { estado: 'pronto', libres: [] };
   const r = rango(horario[diaSemana(fecha)]);
   if (!r) return { estado: 'cerrado', libres: [] };
   const bloq = intervalosBloqueo(bloqueos, fecha);
@@ -121,6 +126,7 @@ const MOTIVOS = {
   invalida: 'fecha no válida (usa AAAA-MM-DD)',
   pasado: 'ese día ya pasó',
   lejos: `solo se agenda hasta ${DIAS_MAX} días adelante`,
+  pronto: 'por Instagram se agenda con un día de anticipación, desde mañana',
   cerrado: 'la barbería no atiende ese día',
   bloqueado: 'el barbero no atiende ese día (lo bloqueó)',
   lleno: 'no quedan horas libres',
@@ -147,8 +153,14 @@ export function proximosDias(ahora, horario, bloqueos, n = DIAS_MAX) {
   for (let i = 0; i <= n; i++) {
     const f = sumarDias(ahora.fecha, i);
     const marca = i === 0 ? ' (hoy)' : i === 1 ? ' (mañana)' : '';
-    const nota = !rango(horario[diaSemana(f)]) ? ' · cerrado' : diaBloqueado(bloqueos, f) ? ' · no atiende (bloqueado)' : '';
+    const nota = !rango(horario[diaSemana(f)]) ? ' · cerrado' : diaBloqueado(bloqueos, f) ? ' · no atiende (bloqueado)' : i < DIAS_MIN ? ' · no se agenda por Instagram' : '';
     out.push(`- ${fechaLarga(f)}${marca} = ${f}${nota}`);
   }
   return out.join('\n');
+}
+
+// Minutos que faltan para una hora (negativo si ya pasó).
+export function minutosHasta(ahora, fecha, h) {
+  const dias = Math.round((Date.parse(fecha + 'T00:00:00Z') - Date.parse(ahora.fecha + 'T00:00:00Z')) / 864e5);
+  return dias * 1440 + (aMin(h) ?? 0) - ahora.min;
 }

@@ -173,11 +173,12 @@ const fila = (c) => `<button class="row ${c.est === 'listo' ? 'done' : ''} ${c.e
 function avisosBot() {
   if (!E.avisos.length) return '';
   const lista = E.avisos.slice(0, 4);
-  const caps = { reserva: 'Hora nueva por Instagram', cambio: 'Cambio de hora por Instagram', cancelacion: 'Canceló por Instagram', derivado: 'Te necesitan en Instagram', error: 'El bot no pudo responder' };
+  const caps = { reserva: 'Hora nueva por Instagram', cambio: 'Cambio de hora por Instagram', cancelacion: 'Canceló por Instagram', derivado: 'Te necesitan en Instagram', error: 'El bot no pudo responder', atraso: 'Llega atrasado' };
   const cards = lista.map((a) => {
     const abrir = a.ig ? `<a class="on" href="https://ig.me/m/${encodeURIComponent(a.ig)}" target="_blank" rel="noopener">Abrir chat</a>` : '';
     let botones = '';
-    if (a.tipo === 'reserva' || a.tipo === 'cambio') botones = `${a.fecha ? `<button data-a="av-ver" data-id="${a.id}">Ver ${a.fecha === hoyISO() ? 'hoy' : fechaCorta(a.fecha)}</button>` : ''}<button data-a="av-ok" data-id="${a.id}">OK</button>`;
+    const perdonar = /se le anotaron/.test(a.texto || '') && a.cl && E.clientes[a.cl] ? `<button data-a="av-perdonar" data-id="${a.id}">No cobrarle</button>` : '';
+    if (a.tipo === 'reserva' || a.tipo === 'cambio') botones = `${a.fecha ? `<button data-a="av-ver" data-id="${a.id}">Ver ${a.fecha === hoyISO() ? 'hoy' : fechaCorta(a.fecha)}</button>` : ''}${perdonar}<button data-a="av-ok" data-id="${a.id}">OK</button>`;
     else if (a.tipo === 'cancelacion') botones = `${/se le anotaron/.test(a.texto || '') && a.cl && E.clientes[a.cl] ? `<button data-a="av-perdonar" data-id="${a.id}">No cobrarle</button>` : ''}<button data-a="av-ok" data-id="${a.id}">OK</button>`;
     else botones = `${abrir}<button data-a="av-ok" data-id="${a.id}">Listo</button>`;
     return `<div class="duda avig ${a.tipo === 'derivado' || a.tipo === 'error' ? 'urge' : ''}"><span class="cap gold">${ic.ig}${caps[a.tipo] || 'Instagram'} · ${haceCuanto(a.creado)}</span>

@@ -157,6 +157,39 @@ test('cambiar y cancelar: cambia sin costo y al cancelar anota la multa', opcion
   assert.deepEqual(tipos, ['cambio', 'cancelacion']);
 });
 
+test('cambiar con menos de 10 horas cuesta la multa y avisar atraso da la tolerancia', opciones, async () => {
+  const { b, cuenta } = await barberiaNueva();
+  const u = 'cli' + azar();
+  await db.doc(`barberias/${b}/clientes/k2`).set({ n: 'Luis Mora', igid: u, vis: 1, corte: [] });
+  await db.doc(`barberias/${b}/citas/hoy1`).set({ fecha: AHORA.fecha, h: '18:00', cl: 'k2', serv: 'basico', est: 'pendiente' });
+  await db.doc(`barberias/${b}/citas/hoy2`).set({ fecha: AHORA.fecha, h: '10:30', cl: 'k2', serv: 'basico', est: 'pendiente' });
+  const ig = igFalso();
+
+  await guardarEvento(db, mensaje(cuenta, u, 'puedo pasar lo de las 6 a mañana a las 12?'));
+  await atender(db, ig, iaFalsa([
+    () => llamar('cambiar_hora', { cita_id: 'hoy1', fecha: MANANA, hora: '12:00' }),
+    ({ contents }) => { const r = ultimaRespuesta(contents); assert.equal(r.ok, false); assert.match(r.error, /menos de 10 horas.*\$4\.000/); return decir('Como faltan menos de 10 horas, cambiarla tiene un valor de $4.000. ¿Te parece?'); },
+  ]), cuenta, u);
+  assert.equal((await db.doc(`barberias/${b}/citas/hoy1`).get()).get('fecha'), AHORA.fecha);
+
+  await guardarEvento(db, mensaje(cuenta, u, 'ya dale'));
+  await atender(db, ig, iaFalsa([
+    () => llamar('cambiar_hora', { cita_id: 'hoy1', fecha: MANANA, hora: '12:00', acepto_multa: true }),
+    ({ contents }) => { assert.match(ultimaRespuesta(contents).resultado, /Hora cambiada.*Se anotaron \$4\.000/); return decir('Listo.'); },
+  ]), cuenta, u);
+  assert.equal((await db.doc(`barberias/${b}/citas/hoy1`).get()).get('fecha'), MANANA);
+  assert.equal((await db.doc(`barberias/${b}/clientes/k2`).get()).get('debe'), 4000);
+
+  await guardarEvento(db, mensaje(cuenta, u, 'voy 10 min atrasado'));
+  await atender(db, ig, iaFalsa([
+    ({ system }) => { assert.match(system, /15 minutos de tolerancia/); assert.match(system, /efectivo o transferencia/); assert.match(system, /completo \$20\.000/); return llamar('avisar_atraso', { cita_id: 'hoy2', minutos: 10 }); },
+    ({ contents }) => { assert.match(ultimaRespuesta(contents).resultado, /lo esperan hasta las 10:45/); return decir('Te esperamos hasta las 10:45.'); },
+  ]), cuenta, u);
+  const avisos = (await db.collection(`barberias/${b}/avisos`).get()).docs.map((d) => d.data());
+  assert.ok(avisos.some((x) => x.tipo === 'atraso' && /hasta las 10:45/.test(x.texto)));
+  assert.ok(avisos.some((x) => x.tipo === 'cambio' && /se le anotaron \$4\.000/.test(x.texto)));
+});
+
 test('si el barbero responde en persona, el bot se queda callado en ese chat', opciones, async () => {
   const { cuenta } = await barberiaNueva();
   const u = 'cli' + azar();
@@ -189,7 +222,8 @@ test('pasar al barbero, no responder lo personal, bot apagado y errores de la IA
     () => llamar('pasar_al_barbero', { motivo: 'quiere color platinado' }),
     () => decir('Buenísimo, el color lo ve el barbero en persona: te responde él por aquí 🙌'),
   ]), cuenta, u1);
-  assert.ok((await db.doc(`bot/${cuenta}/chats/${u1}`).get()).get('pausaHasta') > Date.now() + 11 * 3600e3);
+  const pausa = (await db.doc(`bot/${cuenta}/chats/${u1}`).get()).get('pausaHasta');
+  assert.ok(pausa > Date.now() + 2.5 * 3600e3 && pausa < Date.now() + 3.5 * 3600e3);
   const derivado = (await db.collection(`barberias/${b}/avisos`).where('tipo', '==', 'derivado').get()).docs[0].data();
   assert.match(derivado.texto, /necesita que le respondas en Instagram: quiere color platinado/);
 

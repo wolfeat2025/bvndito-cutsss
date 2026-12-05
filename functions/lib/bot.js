@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import { FieldValue } from 'firebase-admin/firestore';
 import {
   ahoraChile, aMin, aHora, esFecha, sumarDias, fechaLarga, estadoDia, resumirLibres, motivoDia, validarHora,
-  horarioValido, DIAS_MAX,
+  horarioValido, DIAS_MAX, CAMBIO_GRATIS_H, TOLERANCIA_MIN, minutosHasta,
 } from './agenda.js';
 import { armarPrompt, HERRAMIENTAS, preciosValidos, pesos, SERVICIOS, NEGOCIO } from './prompt.js';
 import { leerTurno } from './gemini.js';
@@ -19,7 +19,7 @@ import { enMensajes } from './instagram.js';
 export const ESPERA_MS = 6000; // se espera un poco por si la persona manda varios mensajes seguidos
 const HORA = 3600e3;
 export const PAUSA_BARBERO = 6 * HORA; // si el barbero responde en persona, el bot no se mete en ese chat
-export const PAUSA_DERIVADO = 12 * HORA; // después de pasarle el chat al barbero
+export const PAUSA_DERIVADO = 3 * HORA; // después de pasarle el chat al barbero (si él responde, rige PAUSA_BARBERO)
 const HISTORIAL = 24; // mensajes que se guardan por chat
 const HISTORIAL_MS = 7 * 24 * HORA; // lo más viejo no se le muestra a la IA
 const TURNO_MS = 150e3; // un turno de respuesta trabado se libera después de esto
@@ -191,9 +191,12 @@ export function crearHerramientas(ctx) {
       };
     },
 
-    async cambiar_hora({ cita_id, fecha, hora, servicio }) {
+    async cambiar_hora({ cita_id, fecha, hora, servicio, acepto_multa }) {
       const { c, error: e } = await citaPropia(cita_id);
       if (e) return error(e);
+      // Gratis hasta CAMBIO_GRATIS_H horas antes; con menos, cuesta lo mismo que cancelar.
+      const multa = ctx.cfg.bot.multaCancelar !== false && minutosHasta(ctx.ahora, c.fecha, c.h) < CAMBIO_GRATIS_H * 60 ? ctx.cfg.precios.multa : 0;
+      if (multa && acepto_multa !== true) return error(`No se cambió: faltan menos de ${CAMBIO_GRATIS_H} horas para su hora (${fechaLarga(c.fecha)} a las ${c.h}), así que cambiarla ahora tiene un valor de ${pesos(multa)}, igual que cancelar. Explícaselo y, si acepta, vuelve a llamar con acepto_multa=true.`);
       fecha = String(fecha || '').trim();
       const m = aMin(hora);
       if (!esFecha(fecha) || m == null) return error('Fecha u hora no válida (AAAA-MM-DD y HH:MM).');
@@ -209,11 +212,15 @@ export function crearHerramientas(ctx) {
         const v = validarHora({ fecha, hora: h, horario: ctx.cfg.horario, citas: cs.docs.map((d) => ({ id: d.id, ...d.data() })), bloqueos: bs.docs.map((d) => d.data()), ahora: ctx.ahora, sinCita: c.id });
         if (!v.ok) return { error: v.error };
         tx.set(ref, { fecha, h, serv, recordado: null, cambiadaPor: 'ig', cambiada: Date.now() }, { merge: true });
-        aviso(tx, { tipo: 'cambio', texto: `${quien} cambió su hora por Instagram: de ${fechaLarga(c.fecha)} ${c.h} a ${fechaLarga(fecha)} ${h}`, cita: c.id, cl: c.cl, fecha, h });
+        if (multa) tx.set(B.col('clientes').doc(c.cl), { debe: FieldValue.increment(multa) }, { merge: true });
+        aviso(tx, { tipo: 'cambio', texto: `${quien} cambió su hora por Instagram: de ${fechaLarga(c.fecha)} ${c.h} a ${fechaLarga(fecha)} ${h}` + (multa ? ` · con menos de ${CAMBIO_GRATIS_H} h de aviso, se le anotaron ${pesos(multa)}` : ''), cita: c.id, cl: c.cl, fecha, h });
         return { ok: true };
       });
       if (r.error) return error(`No se cambió. ${r.error}`);
-      return { ok: true, resultado: `Hora cambiada: ahora es el ${fechaLarga(fecha)} a las ${h} (${SERVICIOS[serv]}, ${pesos(ctx.cfg.precios[serv])}).` };
+      const transf = String(ctx.cfg.bot.transferencia || '').trim();
+      return { ok: true, resultado: `Hora cambiada: ahora es el ${fechaLarga(fecha)} a las ${h} (${SERVICIOS[serv]}, ${pesos(ctx.cfg.precios[serv])}).` + (multa
+        ? ` Se anotaron ${pesos(multa)} por cambiar con menos de ${CAMBIO_GRATIS_H} horas: puede transferirlos${transf ? ` (datos: ${transf})` : ' (el barbero le manda los datos)'} o se suman a ese corte.`
+        : ' Sin costo.') };
     },
 
     async cancelar_hora({ cita_id, confirmo }) {
@@ -234,6 +241,19 @@ export function crearHerramientas(ctx) {
           ? ` Se anotaron ${pesos(multa)} por la cancelación: puede transferirlos${transf ? ` (datos: ${transf})` : ' (el barbero le manda los datos)'} o se suman a su próximo corte.`
           : ' Sin costo.'),
       };
+    },
+
+    async avisar_atraso({ cita_id, minutos }) {
+      const s = await B.col('citas').doc(String(cita_id || '').trim() || '-').get();
+      const c = s.exists ? { id: s.id, ...s.data() } : null;
+      if (!esMia(c)) return error('No encontré esa hora entre las horas de este cliente. Usa mis_horas para ver el cita_id correcto.');
+      if (c.fecha !== ctx.ahora.fecha || !['pendiente', 'llego'].includes(c.est)) return error('Esa hora no es de hoy o ya no está pendiente.');
+      const limite = aHora((aMin(c.h) ?? 0) + TOLERANCIA_MIN);
+      const min = Math.max(0, Math.round(Number(minutos) || 0));
+      const quien = (await B.cliente(c.cl))?.n || 'Un cliente';
+      await B.col('avisos').add({ tipo: 'atraso', texto: `${quien} avisa que llega atrasado${min ? ` (unos ${min} min)` : ''} a su hora de las ${c.h}. Tolerancia hasta las ${limite}.`, ig: ctx.perfil?.usuario || '', cita: c.id, cl: c.cl, fecha: c.fecha, h: c.h, creado: Date.now() });
+      const multa = ctx.cfg.precios.multa;
+      return { ok: true, resultado: `Barbero avisado. Su hora es a las ${c.h} y lo esperan hasta las ${limite} (${TOLERANCIA_MIN} minutos de tolerancia). Si llega después, pierde la hora y se suman ${pesos(multa)} a su próximo corte.` };
     },
 
     async pasar_al_barbero({ motivo }) {
